@@ -1,0 +1,22 @@
+body { background: #f4f6f6; color: #193234; font-family: "Microsoft YaHei", sans-serif; }
+header { background: #123e40; color: white; }
+.bar, main { width: min(1160px, 94%); margin: auto; }
+.bar, nav, .identity, .fields, .trip { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.bar { padding: 1.1rem 0; } nav { flex: 1; } nav a { color: #d4eeea; text-decoration: none; } nav a:hover { color: white; }
+main { padding: 2.7rem 0; }
+h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); margin: 0 0 1.5rem; font-weight: 700; }
+h2 { font-size: 1.25rem; font-weight: 650; margin: 0 0 1rem; }
+section { border: 1px solid #d9e1e0; background: #fff; border-radius: .65rem; padding: 1.45rem; margin-bottom: 1rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 345px),1fr)); gap: 1rem; }
+.stack, label { display: grid; gap: .45rem; } .stack { gap: 1rem; } .fields { align-items: end; }
+label { color: #3f5657; font-size: .9rem; }
+input, select { padding: .48rem .65rem; border-radius: .35rem; border: 1px solid #b3c4c2; max-width: 100%; min-width: 0; background: white; color: #182e31; }
+button, .action { border: none; padding: .58rem 1.05rem; border-radius: .35rem; background: #067870; color: white; text-decoration: none; }
+button:hover,.action:hover { background: #005e59; color: white; } .quiet { background: transparent; padding: .2rem; text-decoration: underline; }
+.trip { justify-content: space-between; } .trip b { font-size: 1.45rem; } small { color: #627678; font-size: .83rem; } td small,.trip small { display: block; }
+details { margin: .7rem 0; } summary, a { color: #006960; } details form { margin-top: 1rem; }
+.notice { background: #e3f1eb; border-left: 3px solid #067870; padding: .8rem 1rem; }
+.paper { max-width: 680px; } dl { display: grid; grid-template-columns: 8rem 1fr; gap: .75rem 1rem; margin: 1.5rem 0; } dd { margin: 0; }
+.qr { width: 160px; height: 160px; } .chart { position: relative; height: 280px; }
+.scroll { overflow: auto; max-height: 65vh; } table { border-collapse: collapse; width: 100%; font-size: .9rem; } th,td { padding: .7rem; border-bottom: 1px solid #e2e8e7; } th { background: #edf4f3; white-space: nowrap; position: sticky; top: 0; }
+@media(max-width:600px) { main { padding: 1.5rem 0; } section { padding: 1rem; } .fields label { width: 100%; } }

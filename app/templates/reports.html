@@ -1,0 +1,12 @@
+{% extends 'base.html' %}{% block content %}<h1>经营报表</h1><div class="grid">{% for chart in charts %}<section><h2>{{chart.title}}</h2><div class="chart"><canvas aria-label="{{chart.title}}"></canvas></div></section>{% endfor %}</div>
+<script src="{{url_for('static',filename='chart.umd.js')}}"></script><script>
+const charts = {{charts|tojson}};
+document.querySelectorAll("canvas").forEach((canvas, index) => {
+    const chart = charts[index];
+    new Chart(canvas, {
+        type: "bar",
+        data: {labels: chart.labels, datasets: [{label: chart.unit, data: chart.values, backgroundColor: "#087f77", borderRadius: 3}]},
+        options: {maintainAspectRatio: false, scales: {y: {beginAtZero: true}, x: {ticks: {maxTicksLimit: 7}}}}
+    });
+});
+</script>{% endblock %}

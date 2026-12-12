@@ -1,0 +1,282 @@
+import atexit
+import hashlib
+import io
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from functools import wraps
+
+import pyodbc
+import qrcode
+from apscheduler.schedulers.background import BackgroundScheduler
+from flask import (Flask, abort, flash, redirect, render_template, request,
+                   send_file, session, url_for)
+from qrcode.image.svg import SvgPathImage
+
+import operations
+import config
+import db
+
+app = Flask(__name__)
+app.secret_key = config.SECRET_KEY
+HOME = {"PASSENGER": "booking", "CLERK": "booking", "GATE": "checkin",
+        "DISPATCHER": "dispatch", "ADMIN": "reports"}
+
+
+def access(*roles):
+    def decorate(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if "role" not in session:
+                return redirect(url_for("login"))
+            if session["role"] not in roles:
+                abort(403)
+            return view(*args, **kwargs)
+        return wrapped
+    return decorate
+
+
+def number(name):
+    value = request.form.get(name, type=int)
+    if value is None:
+        abort(400, "请输入有效的数字。")
+    return value
+
+
+@app.errorhandler(pyodbc.Error)
+def database_error(error):
+    # THROW 的业务消息位于 ODBC 错误号前。仅展示业务消息。
+    match = re.search(r"\[SQL Server\]([^\[]*?)\s*\(50\d{3}\)", str(error))
+    if match:
+        return render_template("error.html", message=match[1].strip()), 409
+    if str(error.args[0]) in ("23000", "22001", "22003", "22018"):
+        return render_template("error.html", message="资料与已有记录冲突，或字段超出允许范围。请核对输入。"), 400
+    app.logger.exception("数据库操作失败")
+    return render_template("error.html", message="数据库操作失败，请检查数据库连接及应用日志。"), 503
+
+
+@app.route("/", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        if request.form.get("kind") == "passenger":
+            people = db.rows("EXEC dbo.sp_IdentifyPassenger ?,?", request.form["card"],
+                             request.form["phone"])
+            if people:
+                session.clear()
+                session.update(role="PASSENGER", role_name="乘客", name=people[0]["passenger_name"],
+                               passenger_id=people[0]["passenger_id"])
+        else:
+            digest = hashlib.md5(request.form["password"].encode()).hexdigest()
+            staff = db.rows("EXEC dbo.sp_LoginStaff ?,?", request.form["login"], digest)
+            if staff:
+                user = staff[0]
+                gate = (user["window_no"] or "").startswith("GATE")
+                session.clear()
+                session.update(role="GATE" if gate else user["role_code"],
+                               role_name="检票员" if gate else user["role_name"],
+                               name=user["user_name"], uid=user["user_id"], window=user["window_no"])
+        if "role" not in session:
+            flash("登录资料不匹配，请重新核对。")
+    if "role" in session:
+        return redirect(url_for(HOME[session["role"]]))
+    return render_template("login.html")
+
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+def booking_options(category):
+    rows = db.rows("SELECT item_name FROM dbo.vw_BookingOptions WHERE category=? ORDER BY item_id",
+                   category)
+    return [row["item_name"] for row in rows]
+
+
+# 乘客、售票员：按站点与日期查询，使用库内实际发车日作为首次默认值。
+@app.get("/booking")
+@access("PASSENGER", "CLERK")
+def booking():
+    stations = db.rows("SELECT * FROM dbo.vw_BookingStations ORDER BY station_id")
+    first = db.rows("SELECT MIN(depart_date) AS day FROM dbo.vw_ServiceTimetable "
+                    "WHERE status=N'待发车' AND depart_date>=CAST(GETDATE() AS date)")[0]["day"]
+    try:
+        day = date.fromisoformat(request.args.get("day") or str(first or date.today()))
+    except ValueError:
+        abort(400, "发车日期无效。")
+    origin = request.args.get("origin", 1, type=int)
+    dest = request.args.get("dest", 3, type=int)
+    trips = db.rows("EXEC dbo.sp_QueryTimetable ?,?,?", origin, dest, day)
+    return render_template("booking.html", stations=stations, origin=origin, dest=dest,
+                           trips=trips, day=day, preferences=booking_options("preference"),
+                           types=db.rows("SELECT * FROM dbo.vw_BookingTypes ORDER BY ticket_type_id"))
+
+
+# 乘客自助、窗口售票：sp_SellTicket 在同一事务中先建单再加票。
+@app.post("/book")
+@access("PASSENGER", "CLERK")
+def book():
+    passenger = session.get("passenger_id")
+    if session["role"] == "CLERK":
+        found = db.rows("EXEC dbo.sp_FindPassenger ?", request.form["card"])
+        if not found:
+            abort(400, "未找到该证件对应的乘客。")
+        passenger = found[0]["passenger_id"]
+    result = db.rows(db.SELL, number("service"), number("origin"), number("dest"), passenger,
+                     number("kind"), "窗口" if session["role"] == "CLERK" else "网站",
+                     session.get("uid"), request.form["prefer"], number("children"))[0]
+    return redirect(url_for("order", ticket=result["ticket_no"]))
+
+
+def ticket_for_session(ticket):
+    rows = db.rows("EXEC dbo.sp_OpenTicket ?,?,?", ticket, session.get("passenger_id"),
+                   session.get("uid"))
+    if not rows:
+        abort(404, "未找到可查看的车票。")
+    return rows[0]
+
+
+# 乘客、窗口：订单确认与模拟支付
+@app.get("/orders/<ticket>")
+@access("PASSENGER", "CLERK")
+def order(ticket):
+    t = ticket_for_session(ticket)
+    items = db.rows("SELECT ticket_no,passenger_name,seat_no,fare FROM dbo.vw_TicketDetail "
+                    "WHERE order_no=? ORDER BY ticket_id", t["order_no"])
+    return render_template("order.html", t=t, items=items)
+
+
+@app.route("/orders/<ticket>/pay", methods=["GET", "POST"])
+@access("PASSENGER", "CLERK")
+def pay(ticket):
+    t = ticket_for_session(ticket)
+    methods = booking_options("payment_method") if session["role"] == "CLERK" else ["模拟支付"]
+    if request.method == "POST" and t["pay_status"] == "待支付":
+        method = request.form.get("method", "模拟支付")
+        if method not in methods:
+            abort(400)
+        db.rows(db.PAY, t["order_id"], method)
+        return redirect(url_for("eticket", ticket=ticket))
+    return render_template("pay.html", t=t, methods=methods)
+
+
+@app.get("/tickets/<ticket>")
+@access("PASSENGER", "CLERK")
+def eticket(ticket):
+    return render_template("ticket.html", t=ticket_for_session(ticket))
+
+
+@app.get("/tickets/<ticket>/qr")
+@access("PASSENGER", "CLERK")
+def qr(ticket):
+    t = ticket_for_session(ticket)
+    if t["status"] not in ("已售", "已检票"):
+        abort(409)
+    data = io.BytesIO()
+    qrcode.make(ticket, image_factory=SvgPathImage).save(data)
+    data.seek(0)
+    return send_file(data, mimetype="image/svg+xml")
+
+
+# 售票员：按票号、姓名或线路检索并办理退改签
+@app.get("/service")
+@access("CLERK")
+def service():
+    key = request.args.get("q", "").strip()
+    pattern = "%" + key + "%"
+    tickets = db.rows("SELECT TOP (50) ticket_id,ticket_no,passenger_name,line_name,seat_no,fare,status "
+                      "FROM dbo.vw_TicketDetail WHERE ticket_no LIKE ? OR passenger_name LIKE ? "
+                      "OR line_name LIKE ? ORDER BY ticket_id DESC", pattern, pattern, pattern)
+    trips = db.rows("SELECT service_id,service_code,line_name,depart_date,depart_time "
+                    "FROM dbo.vw_ServiceTimetable WHERE status=N'待发车' ORDER BY depart_date,depart_time")
+    return render_template("service.html", tickets=tickets, trips=trips, key=key)
+
+
+@app.post("/service/<int:ticket>/refund")
+@access("CLERK")
+def refund(ticket):
+    r = db.rows(db.REFUND, ticket, session["uid"], request.form.get("reason") or "旅客退票")[0]
+    flash(f"退票成功。手续费 ¥{r['fee']}，实退 ¥{r['net']}。")
+    return redirect(url_for("service", q=request.form.get("q", "")))
+
+
+@app.post("/service/<int:ticket>/change")
+@access("CLERK")
+def change(ticket):
+    r = db.rows(db.CHANGE, ticket, number("service"), session["uid"])[0]
+    flash(f"改签成功。新票 {r['number']}，座位 {r['seat']}，应补差额 ¥{r['difference']}（负值应退）。")
+    return redirect(url_for("service", q=r["number"]))
+
+
+# 检票员、售票员：按电子客票号核验
+@app.route("/checkin", methods=["GET", "POST"])
+@access("CLERK", "GATE")
+def checkin():
+    if request.method == "POST":
+        gate = session["window"] if session["role"] == "GATE" else request.form["gate"]
+        db.rows("EXEC dbo.sp_CheckIn ?,?,?", request.form["ticket"].strip(), gate, session["uid"])
+        flash("检票成功。")
+        return redirect(url_for("checkin"))
+    return render_template("checkin.html")
+
+
+# 调度员：班次、停班退款与区间票价
+@app.get("/dispatch")
+@access("DISPATCHER")
+def dispatch():
+    trips = db.rows("SELECT * FROM dbo.vw_ServiceTimetable ORDER BY depart_date,depart_time,service_code")
+    rules = db.rows("SELECT * FROM dbo.vw_FareRules ORDER BY fare_rule_id")
+    return render_template("dispatch.html", trips=trips, rules=rules)
+
+
+@app.post("/dispatch/<int:service_id>/stop")
+@access("DISPATCHER")
+def stop(service_id):
+    r = db.rows(db.STOP, service_id, request.form["reason"], session["uid"])[0]
+    flash(f"班次已停开，已全额退票 {r['refunded']} 张。")
+    return redirect(url_for("dispatch"))
+
+
+@app.post("/fares/<int:rule>")
+@access("DISPATCHER")
+def fare(rule):
+    try:
+        amount = Decimal(request.form["fare"])
+        if not amount.is_finite() or not 0 <= amount <= Decimal("999999.99") or amount != amount.quantize(Decimal(".01")):
+            raise ValueError
+    except (InvalidOperation, ValueError):
+        abort(400, "请输入有效的两位小数票价。")
+    db.rows("EXEC dbo.sp_AdjustFare ?,?", rule, amount)
+    flash("票价已更新。")
+    return redirect(url_for("dispatch", _anchor="fares"))
+
+
+# 管理员：统计报表
+@app.get("/reports")
+@access("ADMIN")
+def reports():
+    queries = [
+        ("售票日结", "票面金额（元）", "SELECT sale_date AS label,SUM(total_amount) AS value FROM dbo.vw_ClerkDailySales GROUP BY sale_date ORDER BY sale_date"),
+        ("班次上座率", "上座率（%）", "SELECT service_code AS label,load_rate AS value FROM dbo.vw_ServiceLoadFactor ORDER BY service_id"),
+        ("退票统计", "退票数（张）", "SELECT refund_date AS label,SUM(refund_count) AS value FROM dbo.vw_RefundSummary GROUP BY refund_date ORDER BY refund_date"),
+        ("线路营收排行", "有效车票金额（元）", "SELECT line_name AS label,revenue AS value FROM dbo.vw_LineRevenue ORDER BY revenue DESC,line_name"),
+    ]
+    charts = []
+    for title, unit, query in queries:
+        rows = db.rows(query)
+        charts.append(dict(title=title, unit=unit, labels=[str(r["label"]) for r in rows],
+                           values=[str(r["value"]) for r in rows]))
+    return render_template("reports.html", charts=charts)
+
+
+operations.register(app, access)
+
+
+if __name__ == "__main__":
+    scheduler = BackgroundScheduler()
+    scheduler.add_job(db.rows, "interval", seconds=30, args=["EXEC dbo.sp_ReleaseExpiredOrders"])
+    scheduler.start()
+    atexit.register(scheduler.shutdown)
+    app.run(use_reloader=False)
+

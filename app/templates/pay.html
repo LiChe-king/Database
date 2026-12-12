@@ -1,0 +1,2 @@
+{% extends 'base.html' %}{% block content %}<h1>订单支付</h1><section class="paper"><h2>应付 ¥{{t.total_amount}}</h2><p>订单 {{t.order_no}} · {{t.pay_status}}</p>
+{% if t.pay_status=='待支付' %}<form method="post" class="fields">{% if session.role=='CLERK' %}<label>支付方式<select name="method">{% for method in methods %}<option>{{method}}</option>{% endfor %}</select></label>{% else %}<span>模拟支付</span>{% endif %}<button>确认支付</button></form>{% else %}<a href="{{url_for('eticket',ticket=t.ticket_no)}}">查看车票</a>{% endif %}</section>{% endblock %}

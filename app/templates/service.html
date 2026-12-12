@@ -1,0 +1,9 @@
+{% extends 'base.html' %}{% block content %}<h1>退票与改签</h1><section><form class="fields">
+<label>查询车票<input name="q" value="{{key}}" placeholder="票号、乘客姓名或线路"></label><button>查询</button></form></section>
+<section><h2>车票记录 <small>最近 50 条匹配记录</small></h2><div class="scroll"><table><thead><tr><th>票号 / 乘客</th><th>线路</th><th>座位</th><th>票价</th><th>状态</th><th>业务办理</th></tr></thead><tbody>
+{% for t in tickets %}<tr><td>{{t.ticket_no}}<small>{{t.passenger_name}}</small></td><td>{{t.line_name}}</td><td>{{t.seat_no}}</td><td>{{t.fare}}</td><td>{{t.status}}</td><td>
+{% if t.status=='已售' %}<details><summary>退票 / 改签</summary>
+<form method="post" class="fields" action="{{url_for('refund',ticket=t.ticket_id)}}"><input type="hidden" name="q" value="{{t.ticket_no}}"><label>退票原因<input name="reason" maxlength="100" value="旅客退票" required></label><button>确认退票</button></form>
+<form method="post" class="fields" action="{{url_for('change',ticket=t.ticket_id)}}"><label>同线路班次<select name="service" required>
+{% for s in trips if s.line_name==t.line_name and s.service_code!=t.service_code %}<option value="{{s.service_id}}">{{s.depart_date}} {{s.depart_time}} · {{s.service_code}}</option>{% endfor %}</select></label><button>确认改签</button></form></details>{% endif %}
+</td></tr>{% else %}<tr><td colspan="6">没有匹配的车票。</td></tr>{% endfor %}</tbody></table></div></section>{% endblock %}

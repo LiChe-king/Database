@@ -1,0 +1,2 @@
+{% extends 'base.html' %}{% block content %}<h1>电子客票</h1><section class="paper">{% include 'detail.html' %}
+<p>票号 <b>{{t.ticket_no}}</b></p>{% if t.status in ['已售','已检票'] %}<img class="qr" alt="检票二维码" src="{{url_for('qr',ticket=t.ticket_no)}}">{% endif %}</section>{% endblock %}

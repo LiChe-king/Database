@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<h1>班次检票人数</h1><section><div class="scroll"><table><tr><th>日期</th><th>班次</th><th>已检票人数</th></tr>{% for r in rows %}<tr><td>{{r.depart_date}}</td><td>{{r.service_code}}</td><td>{{r.checked_count}}</td></tr>{% endfor %}</table></div></section>{% endblock %}
