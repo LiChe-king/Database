@@ -1,24 +1,109 @@
-{% extends 'base.html' %}{% block content %}<h1>退票与改签</h1><section><form class="fields">
-<label>查询车票<input name="q" value="{{key}}" placeholder="订单号、票号、乘客姓名或线路"></label><button>查询</button></form></section>
-<section><h2>车票记录 <small>最近 50 条匹配记录</small></h2><div class="scroll"><table><thead><tr><th>票号 / 乘客</th><th>线路</th><th>座位</th><th>票价</th><th>状态</th><th>业务办理</th></tr></thead><tbody>
-{% for t in tickets %}<tr><td>{{t.ticket_no}}<small>{{t.passenger_name}}</small><small>{{t.order_type}} · {{t.order_no}}</small></td>
-<td>{{t.line_name}}<small>{{t.from_station}} → {{t.to_station}}</small><small>{{t.board_at}} 上车</small></td><td>{{t.seat_no}}</td><td>{{t.fare}}</td><td>{{t.status}}</td><td>
-{% if t.status=='已售' and t.before_boarding %}<details><summary>退票 / 改签</summary>
-<form method="post" class="fields" action="{{url_for('refund',ticket=t.ticket_id)}}"><input type="hidden" name="q" value="{{t.ticket_no}}"><label>退票原因<input name="reason" maxlength="100" value="旅客退票" required></label><button>仅退此票</button></form>
-{% if t.order_type=='团体' %}
-<details><summary>团体整单退票</summary>
-<p>将退回订单 {{t.order_no}} 的全部车票。若有成员已退票、改签、检票或已过乘车时间，整单不予办理。</p>
-<form method="post" class="fields" action="{{url_for('refund_group',order_id=t.order_id)}}">
-<input type="hidden" name="q" value="{{t.order_no}}">
-<label>整单退票原因<input name="reason" maxlength="100" value="团体整单退票" required></label>
-<button>确认整单退票</button></form></details>
-{% endif %}
-{% set choices = by_line.get((t.line_id,t.from_seq), []) | rejectattr('service_id', 'equalto', t.service_id) | list %}
-{% if choices %}
-<form method="post" class="fields" action="{{url_for('change',ticket=t.ticket_id)}}">
-<label>同线路班次<select name="service" required>
-{% for s in choices %}<option value="{{s.service_id}}">{{s.stop_at}} 上车 · {{s.service_code}}</option>{% endfor %}
-</select></label><button>确认改签</button></form>
-{% else %}<small>暂无同线路可选班次。</small>{% endif %}
-</details>{% endif %}
-</td></tr>{% else %}<tr><td colspan="6">没有匹配的车票。</td></tr>{% endfor %}</tbody></table></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>退票与改签</h1>
+  <p>每张车票限改签一次。改签后可按新票的上车时间办理退票。</p>
+  <section>
+    <form class="fields">
+      <label>查询车票
+        <input name="q" value="{{key}}" placeholder="订单号、票号、乘客姓名或线路">
+      </label>
+      <button>查询</button>
+    </form>
+  </section>
+  <section>
+    <h2>车票记录
+      <small>最近 50 条匹配记录</small>
+    </h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>票号 / 乘客</th>
+            <th>线路</th>
+            <th>座位</th>
+            <th>票价</th>
+            <th>状态</th>
+            <th>业务办理</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in tickets %}
+            <tr>
+              <td>{{t.ticket_no}}
+                <small>{{t.passenger_name}}</small>
+                <small>{{t.order_type}} · {{t.order_no}}</small>
+                {% if t.original_no %}
+                  <small>原票
+                    <a href="{{url_for('service', q=t.original_no)}}">{{t.original_no}}</a>
+                  </small>
+                {% endif %}
+                {% if t.replacement_no %}
+                  <small>新票
+                    <a href="{{url_for('service', q=t.replacement_no)}}">{{t.replacement_no}}</a>
+                  </small>
+                {% endif %}
+              </td>
+              <td>{{t.line_name}}
+                <small>{{t.from_station}} → {{t.to_station}}</small>
+                <small>{{t.board_at}} 上车</small>
+              </td>
+              <td>{{t.seat_no}}</td>
+              <td>{{t.fare}}</td>
+              <td>{{t.status}}</td>
+              <td>
+                {% if t.status=='已售' and t.before_boarding %}
+                  <details>
+                    <summary>退票 / 改签</summary>
+                    <form method="post" class="fields" action="{{url_for('refund',ticket=t.ticket_id)}}">
+                      <input type="hidden" name="q" value="{{t.ticket_no}}">
+                      <label>退票原因
+                        <input name="reason" maxlength="100" value="旅客退票" required>
+                      </label>
+                      <button>仅退此票</button>
+                    </form>
+                    {% if t.order_type=='团体' %}
+                      <details>
+                        <summary>团体整单退票</summary>
+                        <p>将退回订单 {{t.order_no}} 的全部车票。若有成员已退票、改签、检票或已过乘车时间，整单不予办理。</p>
+                        <form method="post" class="fields" action="{{url_for('refund_group',order_id=t.order_id)}}">
+                          <input type="hidden" name="q" value="{{t.order_no}}">
+                          <label>整单退票原因
+                            <input name="reason" maxlength="100" value="团体整单退票" required>
+                          </label>
+                          <button>确认整单退票</button>
+                        </form>
+                      </details>
+                    {% endif %}
+                    {% if t.original_no %}
+                      <small>本票已改签过一次，仍可按规定退票。</small>
+                    {% else %}
+                      {% set choices = by_line.get((t.line_id,t.from_seq), []) | rejectattr('service_id', 'equalto', t.service_id) | list %}
+                      {% if choices %}
+                        <form method="post" class="fields" action="{{url_for('change',ticket=t.ticket_id)}}">
+                          <label>同线路班次
+                            <select name="service" required>
+                              {% for s in choices %}
+                                <option value="{{s.service_id}}">{{s.stop_at}} 上车 · {{s.service_code}}</option>
+                              {% endfor %}
+                            </select>
+                          </label>
+                          <button>确认改签</button>
+                        </form>
+                      {% else %}
+                        <small>暂无同线路可选班次。</small>
+                      {% endif %}
+                    {% endif %}
+                  </details>
+                {% endif %}
+              </td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="6">没有匹配的车票。</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

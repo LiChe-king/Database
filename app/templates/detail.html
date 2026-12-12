@@ -1,2 +1,26 @@
-<div class="trip"><b>{{t.from_station}} → {{t.to_station}}</b><span>{{t.status}}</span></div>
-<dl>{% for label,value in [('订单号',t.order_no),('班次',t.service_code),('上车时间',t.board_at),('到达时间',t.arrive_at),('区间里程',t.distance|string+' 公里'),('乘客',t.passenger_name),('座位',t.seat_no),('票种',t.ticket_type),('随行免票儿童',t.free_child_count),('票面金额','¥'+t.fare|string)] %}<dt>{{label}}</dt><dd>{{value}}</dd>{% endfor %}</dl>
+<div class="trip">
+  <b>{{t.from_station}} → {{t.to_station}}</b>
+  <span>{{t.status}}</span>
+</div>
+<dl>
+  {% for label,value in [
+    ('订单号', t.order_no), ('订单状态', t.pay_status),
+    ('购票渠道', t.channel), ('班次', t.service_code),
+    ('上车时间', t.board_at), ('到达时间', t.arrive_at),
+    ('区间里程', t.distance|string+' 公里'), ('乘客', t.passenger_name),
+    ('座位', t.seat_no), ('票种', t.ticket_type),
+    ('随行免票儿童', t.free_child_count), ('票面金额', '¥'+t.fare|string)
+  ] %}
+    <dt>{{label}}</dt>
+    <dd>{{value}}</dd>
+  {% endfor %}
+  {% if t.original_no or t.replacement_no %}
+    {% set other = t.original_no or t.replacement_no %}
+    <dt>{{'原票' if t.original_no else '改签新票'}}</dt>
+    <dd>
+      <a href="{{url_for('eticket',ticket=other)}}">{{other}}</a>
+    </dd>
+    <dt>改签结算</dt>
+    <dd>{{'补收' if t.change_difference > 0 else '退回' if t.change_difference < 0 else '同价'}} ¥{{t.change_difference|abs}}</dd>
+  {% endif %}
+</dl>

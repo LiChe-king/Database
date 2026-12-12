@@ -1,20 +1,101 @@
-{% extends 'base.html' %}{% block content %}
-<h1>{{'窗口售票' if session.role=='CLERK' else '班次查询与购票'}}</h1>
-<section><form class="fields" method="get">
-{% for field,label,selected in [('origin','出发站',origin),('dest','到达站',dest)] %}
-<label>{{label}}<select name="{{field}}">{% for s in stations %}<option value="{{s.station_id}}" {% if s.station_id==selected %}selected{% endif %}>{{s.station_name}}</option>{% endfor %}</select></label>{% endfor %}
-<label>乘车日期<input type="date" name="day" min="{{today}}" value="{{day}}" required></label><button>查询班次</button></form></section>
-<h2>可选班次 <small>{{trips|length}} 班</small></h2>
-{% for t in trips %}<section><div class="trip"><b>{{t.board_at.strftime('%H:%M')}} 上车<small>{{t.arrive_at.strftime('%m-%d %H:%M')}} 到达</small></b><div>{{t.line_name}}<small>{{t.service_code}} · {{t.transport_mode}} · 所选区间 {{t.distance}} 公里</small></div><span>余票 {{t.remaining}} 张</span><strong>成人 ¥{{t.adult_fare}}</strong></div>
-{% if t.remaining %}<details><summary>选择此班次</summary><form method="post" action="{{url_for('book')}}" class="fields">
-<input type="hidden" name="service" value="{{t.service_id}}"><input type="hidden" name="origin" value="{{t.from_seq}}"><input type="hidden" name="dest" value="{{t.to_seq}}">
-{% if session.role=='CLERK' %}<label>乘客身份证号<input name="card" required minlength="18" maxlength="18"></label>{% endif %}
-<label>票种<select name="kind">{% for k in types %}<option value="{{k.ticket_type_id}}">{{k.type_name}}</option>{% endfor %}</select></label>
-<label>座位偏好<select name="prefer">{% for preference in preferences %}<option>{{preference}}</option>{% endfor %}</select></label>
-<label>携带免票儿童人数<input type="number" min="0" max="1" value="0" name="children" required></label>
-<button>下单占座</button></form>
-{% if session.role=='CLERK' %}<details><summary>办理团体票</summary><form class="fields" method="post" action="{{url_for('group')}}">
-<input type="hidden" name="service" value="{{t.service_id}}"><input type="hidden" name="origin" value="{{t.from_seq}}"><input type="hidden" name="dest" value="{{t.to_seq}}">
-<label>乘客身份证号（每行一人）<textarea name="cards" required></textarea></label><label>票种<select name="kind">{% for k in types %}<option value="{{k.ticket_type_id}}">{{k.type_name}}</option>{% endfor %}</select></label>
-<label>座位偏好<select name="prefer">{% for preference in preferences %}<option>{{preference}}</option>{% endfor %}</select></label><button>团体下单</button></form></details>{% endif %}</details>{% endif %}</section>{% else %}<p class="notice">该日期和区间暂无班次，请调整查询条件。</p>{% endfor %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>{{'窗口售票' if session.role=='CLERK' else '班次查询与购票'}}</h1>
+  <section>
+    <form class="fields" method="get">
+      {% for field,label,selected in [('origin','出发站',origin),('dest','到达站',dest)] %}
+        <label>{{label}}
+          <select name="{{field}}">
+            {% for s in stations %}
+              <option value="{{s.station_id}}" {% if s.station_id==selected %}selected{% endif %}>{{s.station_name}}</option>
+            {% endfor %}
+          </select>
+        </label>
+      {% endfor %}
+      <label>乘车日期
+        <input type="date" name="day" min="{{today}}" value="{{day}}" required>
+      </label>
+      <button>查询班次</button>
+    </form>
+  </section>
+  <h2>可选班次
+    <small>{{trips|length}} 班</small>
+  </h2>
+  {% for t in trips %}
+    <section>
+      <div class="trip">
+        <b>{{t.board_at.strftime('%H:%M')}} 上车
+          <small>{{t.arrive_at.strftime('%m-%d %H:%M')}} 到达</small>
+        </b>
+        <div>{{t.line_name}}
+          <small>{{t.service_code}} · {{t.transport_mode}} · 所选区间 {{t.distance}} 公里</small>
+        </div>
+        <span>余票 {{t.remaining}} 张</span>
+        <strong>成人 ¥{{t.adult_fare}}</strong>
+      </div>
+      {% if t.remaining %}
+        <details>
+          <summary>选择此班次</summary>
+          <form method="post" action="{{url_for('book')}}" class="fields">
+            <input type="hidden" name="service" value="{{t.service_id}}">
+            <input type="hidden" name="origin" value="{{t.from_seq}}">
+            <input type="hidden" name="dest" value="{{t.to_seq}}">
+            {% if session.role=='CLERK' %}
+              <label>乘客身份证号
+                <input name="card" required minlength="18" maxlength="18">
+              </label>
+            {% endif %}
+            <label>票种
+              <select name="kind">
+                {% for k in types %}
+                  <option value="{{k.ticket_type_id}}">{{k.type_name}}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>座位偏好
+              <select name="prefer">
+                {% for preference in preferences %}
+                  <option>{{preference}}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>携带免票儿童人数
+              <input type="number" min="0" max="1" value="0" name="children" required>
+            </label>
+            <button>下单占座</button>
+          </form>
+          {% if session.role=='CLERK' %}
+            <details>
+              <summary>办理团体票</summary>
+              <form class="fields" method="post" action="{{url_for('group')}}">
+                <input type="hidden" name="service" value="{{t.service_id}}">
+                <input type="hidden" name="origin" value="{{t.from_seq}}">
+                <input type="hidden" name="dest" value="{{t.to_seq}}">
+                <label>乘客身份证号（每行一人）
+                  <textarea name="cards" required></textarea>
+                </label>
+                <label>票种
+                  <select name="kind">
+                    {% for k in types %}
+                      <option value="{{k.ticket_type_id}}">{{k.type_name}}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <label>座位偏好
+                  <select name="prefer">
+                    {% for preference in preferences %}
+                      <option>{{preference}}</option>
+                    {% endfor %}
+                  </select>
+                </label>
+                <button>团体下单</button>
+              </form>
+            </details>
+          {% endif %}
+        </details>
+      {% endif %}
+    </section>
+  {% else %}
+    <p class="notice">该日期和区间暂无班次，请调整查询条件。</p>
+  {% endfor %}
 {% endblock %}

@@ -52,6 +52,26 @@ class DeploymentTests(unittest.TestCase):
         self.assertLess(next(i for i, s in enumerate(sql) if "DELETE FROM dbo.oplog" in s),
                         next(i for i, s in enumerate(sql) if "PROCEDURE dbo.sp_LoginStaff" in s))
 
+    @patch("builtins.print")
+    @patch.object(db, "connect")
+    def test_upgrade_preserves_data_and_rolls_back_errors(self, connect, _print):
+        conn = connect.return_value
+        cursor = conn.cursor.return_value
+        cursor.nextset.return_value = False
+        startup.upgrade()
+        sql = "\n".join(call.args[0] for call in cursor.execute.call_args_list)
+        self.assertNotIn("CREATE DATABASE", sql)
+        self.assertNotIn("DELETE FROM dbo.oplog", sql)
+        self.assertIn("UX_ticket_original", sql)
+        self.assertIn("db_ticket_gate", sql)
+        self.assertIn("sp_BookForSession", sql)
+        conn.commit.assert_called_once()
+        cursor.execute.side_effect = pyodbc.Error("update failed")
+        with self.assertRaises(RuntimeError):
+            startup.upgrade()
+        conn.rollback.assert_called_once()
+        conn.commit.assert_called_once()
+
     @patch.object(db, "connect")
     def test_existing_database_never_seeded(self, connect):
         cursor = connect.return_value.cursor.return_value
@@ -69,8 +89,9 @@ class DeploymentTests(unittest.TestCase):
             startup.initialize()
         self.assertEqual(cursor.execute.call_count, 2)
 
-    @patch.object(db, "rows", return_value=[{"staff": 1, "reschedule": None}])
-    def test_incomplete_database(self, rows):
+    @patch.object(db, "connect")
+    @patch.object(db, "query", return_value=[{"staff": 1, "reschedule": None}])
+    def test_incomplete_database(self, query, connect):
         with self.assertRaisesRegex(RuntimeError, "缺少售票接口"):
             startup.check_database()
 

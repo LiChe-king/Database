@@ -1,4 +1,19 @@
-{% extends 'base.html' %}{% block content %}<h1>进站检票</h1><section class="paper"><form method="post" class="stack">
-<label>电子客票号<input name="ticket" placeholder="扫描或输入票号" autofocus required></label>
-{% if session.role=='CLERK' %}<label>检票口<input name="gate" value="GATE1" required maxlength="10"></label>{% else %}<p>当前检票口 {{session.window}}</p>{% endif %}
-<button>确认检票</button></form></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>进站检票</h1>
+  <section class="paper">
+    <form method="post" class="stack">
+      <label>电子客票号
+        <input name="ticket" placeholder="扫描或输入票号" autofocus required>
+      </label>
+      {% if session.role=='CLERK' %}
+        <label>检票口
+          <input name="gate" value="GATE1" required maxlength="10">
+        </label>
+      {% else %}
+        <p>当前检票口 {{session.window}}</p>
+      {% endif %}
+      <button>确认检票</button>
+    </form>
+  </section>
+{% endblock %}

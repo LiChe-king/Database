@@ -20,6 +20,17 @@ USE StationTicketingDB;
 SET QUOTED_IDENTIFIER ON;
 GO
 
+-- 在线升级和新建库共用此定义，原票无需占用额外的关系表。
+IF COL_LENGTH('dbo.ticket', 'original_ticket_id') IS NULL
+    ALTER TABLE dbo.ticket ADD original_ticket_id bigint NULL
+        CONSTRAINT FK_ticket_original REFERENCES dbo.ticket(ticket_id);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes
+               WHERE object_id=OBJECT_ID('dbo.ticket') AND name='UX_ticket_original')
+    CREATE UNIQUE INDEX UX_ticket_original ON dbo.ticket(original_ticket_id)
+        WHERE original_ticket_id IS NOT NULL;
+GO
+
 
 /* ============================================================================
    一、订单
@@ -493,6 +504,9 @@ BEGIN
     DECLARE @own        BIT = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END,
             @status     NVARCHAR(10),
             @old_line   INT,
+            @original   BIGINT,
+            @old_number VARCHAR(32),
+            @owner      INT,
             @channel    NVARCHAR(10),
             @old_fare   DECIMAL(8,2),
             @from_seq   INT,
@@ -513,6 +527,9 @@ BEGIN
 
         SELECT @status   = t.status,
                @old_line = s.line_id,
+               @original = t.original_ticket_id,
+               @old_number = t.ticket_no,
+               @owner = o.user_id,
                @old_fare = t.fare,
                @from_seq = t.from_seq,
                @to_seq   = t.to_seq,
@@ -537,6 +554,13 @@ BEGIN
         IF @status <> N'已售'
             THROW 50063, N'只有已售出的车票才能改签。', 1;
 
+        -- 同时识别旧版生成的改签订单。即使没有关联字段也不能重复改签。
+        IF @original IS NOT NULL OR EXISTS (
+            SELECT 1 FROM dbo.payment
+            WHERE order_id=@order_id AND trade_no LIKE 'CHG-%' AND pay_status=N'成功'
+        )
+            THROW 50068, N'每张车票只允许改签一次，该票已办理过改签。', 1;
+
         IF SYSDATETIME() >= @old_depart
             THROW 50064, N'已过原票本站乘车时间，不能改签。', 1;
 
@@ -554,7 +578,7 @@ BEGIN
         /* 售新票：内部复用 sp_AddTicket，事务由本过程统一控制 */
         EXEC dbo.sp_CreateOrder
              @channel    = @channel,
-             @user_id    = @operator_id,
+             @user_id    = @owner,
              @order_type = N'普通',
              @order_id   = @new_order  OUTPUT,
              @order_no   = @dummy_no   OUTPUT;
@@ -575,7 +599,8 @@ BEGIN
 
         /* 保留原支付流水，新票按差额结算。负数代表退差额。 */
         SET @diff_amount = @new_fare - @old_fare;
-        UPDATE dbo.ticket SET status = N'已售'
+        UPDATE dbo.ticket
+           SET status = N'已售', original_ticket_id = @ticket_id
          WHERE ticket_id = @new_ticket_id;
 
         INSERT INTO dbo.payment (order_id, pay_method, amount, pay_status, trade_no)
@@ -589,14 +614,17 @@ BEGIN
         UPDATE dbo.ticket SET status = N'已改签' WHERE ticket_id = @ticket_id;
 
         UPDATE dbo.ticket_order
-           SET total_amount = total_amount - @old_fare
+           SET total_amount = total_amount - @old_fare,
+               pay_status = CASE WHEN EXISTS (
+                   SELECT 1 FROM dbo.ticket
+                   WHERE order_id=@order_id AND status IN (N'已售',N'已检票')
+               ) THEN N'已支付' ELSE N'已改签' END
          WHERE order_id = @order_id;
 
         INSERT INTO dbo.oplog (user_id, action, target, detail)
         VALUES (@operator_id, N'改签', @old_ord_no,
-                N'原票 ' + CAST(@ticket_id AS VARCHAR(20))
-                + N' → 新票 ' + @new_ticket_no
-                + N'，差价 ' + CAST(@diff_amount AS VARCHAR(20)));
+                CONCAT(N'原票 ', @old_number, N' → 新票 ', @new_ticket_no,
+                       N'，新订单 ', @dummy_no, N'，差价 ', @diff_amount));
 
         IF @own = 1 COMMIT;
     END TRY

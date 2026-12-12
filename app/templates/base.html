@@ -1,14 +1,56 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}车站售票管理系统{% endblock %}</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='bootstrap.min.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='station.css') }}"></head>
-<body><header><div class="bar"><strong>车站售票管理系统</strong><nav>
-{% if session.role in ['CLERK','PASSENGER'] %}<a href="{{url_for('booking')}}">查询购票</a><a href="{{url_for('history')}}">订单</a>{% endif %}
-{% if session.role == 'CLERK' %}<a href="{{url_for('service')}}">售后服务</a>{% endif %}
-{% if session.role in ['CLERK','GATE'] %}<a href="{{url_for('checkin')}}">检票</a><a href="{{url_for('boarding')}}">检票人数</a>{% endif %}
-{% if session.role == 'DISPATCHER' %}<a href="{{url_for('dispatch')}}">班次调度</a><a href="{{url_for('schedule')}}">班次编排</a>{% endif %}
-{% if session.role == 'ADMIN' %}<a href="{{url_for('reports')}}">经营报表</a><a href="{{url_for('catalog',name='station')}}">资料管理</a>{% endif %}
-</nav>{% if session.role %}<div class="identity">{{session.name}} · {{session.role_name}} <form action="{{url_for('logout')}}" method="post"><button class="quiet">退出</button></form></div>{% endif %}
-</div></header><main>{% for msg in get_flashed_messages() %}<p class="notice" role="status">{{msg}}</p>{% endfor %}
-{% block content %}{% endblock %}</main></body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>
+      {% block title %}
+        车站售票管理系统
+      {% endblock %}
+    </title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='station.css') }}">
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <strong>车站售票管理系统</strong>
+        <nav>
+          {% if session.role in ['CLERK','PASSENGER'] %}
+            <a href="{{url_for('booking')}}">查询购票</a>
+            <a href="{{url_for('history')}}">订单</a>
+          {% endif %}
+          {% if session.role == 'CLERK' %}
+            <a href="{{url_for('service')}}">售后服务</a>
+          {% endif %}
+          {% if session.role in ['CLERK','GATE'] %}
+            <a href="{{url_for('checkin')}}">检票</a>
+            <a href="{{url_for('boarding')}}">检票人数</a>
+          {% endif %}
+          {% if session.role == 'DISPATCHER' %}
+            <a href="{{url_for('dispatch')}}">班次调度</a>
+            <a href="{{url_for('schedule')}}">班次编排</a>
+          {% endif %}
+          {% if session.role == 'ADMIN' %}
+            <a href="{{url_for('reports')}}">经营报表</a>
+            <a href="{{url_for('catalog',name='station')}}">资料管理</a>
+          {% endif %}
+        </nav>
+        {% if session.role %}
+          <div class="identity">{{session.name}} · {{session.role_name}}
+            <form action="{{url_for('logout')}}" method="post">
+              <button class="quiet">退出</button>
+            </form>
+          </div>
+        {% endif %}
+      </div>
+    </header>
+    <main>
+      {% for msg in get_flashed_messages() %}
+        <p class="notice" role="status">{{msg}}</p>
+      {% endfor %}
+      {% block content %}
+      {% endblock %}
+    </main>
+  </body>
+</html>

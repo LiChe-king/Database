@@ -18,12 +18,18 @@ SQL_DIR = Path(__file__).resolve().parents[1] / "db"
 LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
+def script_batches(scripts):
+    return [
+        (s.name, re.split(r"(?im)^[ \t]*GO[ \t]*$", s.read_text(encoding="utf-8-sig")))
+        for s in scripts
+    ]
+
+
 def initialize():
     scripts = sorted(SQL_DIR.glob("0[1-8]_*.sql"))
     if [s.name[:2] for s in scripts] != [f"{i:02}" for i in range(1, 9)]:
         raise RuntimeError("请检查 db 目录，必须完整包含 01 至 08 各一份 SQL 脚本。")
-    batches = [(s.name, re.split(r"(?im)^[ \t]*GO[ \t]*$", s.read_text(encoding="utf-8-sig")))
-               for s in scripts]
+    batches = script_batches(scripts)
     with closing(db.connect("master")) as conn, closing(conn.cursor()) as cursor:
         # 先独占创建新库。即使两个初始化进程同时启动，也只有一个能执行 07。
         try:
@@ -33,33 +39,56 @@ def initialize():
                 raise RuntimeError("StationTicketingDB 已存在，未执行任何初始化脚本。请运行 start.cmd。") from exc
             raise
 
-        for name, statements in batches:
-            print(f"正在执行 {name} …", flush=True)
-            for index, sql in enumerate(statements, 1):
-                if not sql.strip():
-                    continue
-                try:
-                    cursor.execute(sql)
-                    while cursor.nextset():
-                        pass
-                except pyodbc.Error as exc:
-                    raise RuntimeError(f"{name} 第 {index} 批执行失败，已停止。"
-                                       f"请检查本机新建的数据库，勿重复加载数据。\n{exc}") from exc
+        apply_batches(cursor, batches)
+
+
+def apply_batches(cursor, batches):
+    for name, statements in batches:
+        print(f"正在执行 {name} …", flush=True)
+        for index, sql in enumerate(statements, 1):
+            if not sql.strip():
+                continue
+            try:
+                cursor.execute(sql)
+                while cursor.nextset():
+                    pass
+            except pyodbc.Error as exc:
+                raise RuntimeError(f"{name} 第 {index} 批执行失败。请勿重复加载种子数据。\n{exc}") from exc
+
+
+def upgrade():
+    """仅升级上一版售票库。禁止执行重建表或初始化演示数据的脚本。"""
+    scripts = [SQL_DIR / name for name in (
+        "05_transactions.sql", "06_permissions.sql", "08_application.sql"
+    )]
+    with closing(db.connect()) as conn, closing(conn.cursor()) as cursor:
+        conn.autocommit = False
+        try:
+            apply_batches(cursor, script_batches(scripts))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def check_database():
-    result = db.rows("""
-        SELECT OBJECT_ID('dbo.sp_LoginStaff','P') AS staff,
-               OBJECT_ID('dbo.sp_IdentifyPassenger','P') AS passenger,
-               OBJECT_ID('dbo.sp_ReleaseExpiredOrders','P') AS release_orders,
-               OBJECT_ID('dbo.sp_Reschedule','P') AS reschedule,
-               OBJECT_ID('dbo.sp_RefreshServices','P') AS refresh_services,
-               OBJECT_ID('dbo.sp_FillDemoServices','P') AS fill_services,
-               OBJECT_ID('dbo.sp_RefundGroupOrder','P') AS group_refund,
-               OBJECT_ID('dbo.vw_ServiceStops','V') AS stops
-    """)
+    with closing(db.connect()) as connection:
+        result = db.query(connection, """
+            SELECT OBJECT_ID('dbo.sp_LoginStaff','P') AS staff,
+                   OBJECT_ID('dbo.sp_IdentifyPassenger','P') AS passenger,
+                   OBJECT_ID('dbo.sp_ReleaseExpiredOrders','P') AS release_orders,
+                   OBJECT_ID('dbo.sp_Reschedule','P') AS reschedule,
+                   OBJECT_ID('dbo.sp_RefreshServices','P') AS refresh_services,
+                   OBJECT_ID('dbo.sp_FillDemoServices','P') AS fill_services,
+                   OBJECT_ID('dbo.sp_RefundGroupOrder','P') AS group_refund,
+                   OBJECT_ID('dbo.vw_ServiceStops','V') AS stops,
+                   OBJECT_ID('dbo.vw_MyTickets','V') AS my_tickets,
+                   OBJECT_ID('dbo.sp_BookForSession','P') AS booking,
+                   USER_ID('u_gate') AS gate_user,
+                   USER_ID('u_jobs') AS job_user
+        """)
     if not all(result[0].values()):
-        raise RuntimeError("数据库缺少售票接口。请检查 01 至 08 的执行情况，勿对已有库重跑 07。")
+        raise RuntimeError("数据库缺少售票接口。上一版请运行 start.cmd --upgrade-db。勿对已有库重跑 07。")
 
 
 def lan_addresses():
@@ -102,7 +131,9 @@ def serve(app):
 
 def main(app):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--init-db", action="store_true", help="只在本机创建新库并加载演示数据")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--upgrade-db", action="store_true", help="保留已有数据，升级接口与角色权限")
+    mode.add_argument("--init-db", action="store_true", help="只在本机创建新库并加载演示数据")
     args = parser.parse_args()
     try:
         if config.DRIVER not in pyodbc.drivers():
@@ -110,8 +141,12 @@ def main(app):
         print("本机 SQL Server 实例", config.local_server(), flush=True)
         if args.init_db:
             initialize()
+        elif args.upgrade_db:
+            upgrade()
         check_database()
-        if args.init_db:
+        if args.upgrade_db:
+            print("本机售票库升级完成。请重新运行 start.cmd。")
+        elif args.init_db:
             print("本机售票库初始化完成。请运行 start.cmd 启动服务。")
         else:
             serve(app)

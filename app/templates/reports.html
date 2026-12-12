@@ -1,13 +1,41 @@
-{% extends 'base.html' %}{% block content %}<h1>经营报表</h1><p>日结按资金发生日汇总，改签只计补退差额，退票扣除实退金额。线路净营收包含有效票款和留存的退票手续费。上座率取各区段中最高的已售座位占比，包含已检票，排除待支付锁座。</p>
-<div class="grid">{% for chart in charts %}<section><h2>{{chart.title}}</h2><div class="chart"><canvas aria-label="{{chart.title}}"></canvas></div></section>{% endfor %}</div>
-<script src="{{url_for('static',filename='chart.umd.js')}}"></script><script>
-const charts = {{charts|tojson}};
-document.querySelectorAll("canvas").forEach((canvas, index) => {
-    const chart = charts[index];
-    new Chart(canvas, {
+{% extends 'base.html' %}
+{% block content %}
+  <h1>经营报表</h1>
+  <p>日结按资金发生日汇总，改签只计补退差额，退票扣除实退金额。线路净营收包含有效票款和留存的退票手续费。上座率取各区段中最高的已售座位占比，包含已检票，排除待支付锁座。</p>
+  <div class="grid">
+    {% for chart in charts %}
+      <section>
+        <h2>{{chart.title}}</h2>
+        <div class="chart">
+          <canvas aria-label="{{chart.title}}"></canvas>
+        </div>
+      </section>
+    {% endfor %}
+  </div>
+  <script src="{{url_for('static',filename='chart.umd.js')}}"></script>
+  <script>
+    const charts = {{charts|tojson}};
+    document.querySelectorAll("canvas").forEach((canvas, index) => {
+      const chart = charts[index];
+      new Chart(canvas, {
         type: "bar",
-        data: {labels: chart.labels, datasets: [{label: chart.unit, data: chart.values, backgroundColor: "#087f77", borderRadius: 3}]},
-        options: {maintainAspectRatio: false, scales: {y: {beginAtZero: true}, x: {ticks: {maxTicksLimit: 7}}}}
+        data: {
+          labels: chart.labels,
+          datasets: [{
+            label: chart.unit,
+            data: chart.values,
+            backgroundColor: "#087f77",
+            borderRadius: 3
+          }]
+        },
+        options: {
+          maintainAspectRatio: false,
+          scales: {
+            y: {beginAtZero: true},
+            x: {ticks: {maxTicksLimit: 7}}
+          }
+        }
+      });
     });
-});
-</script>{% endblock %}
+  </script>
+{% endblock %}

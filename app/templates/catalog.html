@@ -1,2 +1,43 @@
-{% extends 'base.html' %}{% block content %}<h1>基础资料与系统管理</h1><nav>{% for k,v in catalog.items() %}<a class="action" href="{{url_for('catalog',name=k)}}">{{v[0]}}</a>{% endfor %}<a class="action" href="{{url_for('logs')}}">权限与日志</a></nav>
-<section class="mt-3"><h2>{{title}}</h2>{% if name=='user' %}<p>角色编号请参阅“权限与日志”。检票员使用售票员角色及 GATE 闸口号。</p>{% endif %}<div class="scroll"><table><tr><th>记录</th>{% for col in labels %}<th>{{col}}</th>{% endfor %}<th></th></tr>{% for r in rows %}<tr><td>{{r.context}}</td>{% for key in fields %}<td><input aria-label="{{labels[loop.index0]}}" form="row{{r.record_id}}" name="{{key}}" value="{{(r[key]|int if key=='is_active' else r[key]) if r[key]!=none else ''}}"></td>{% endfor %}<td><form id="row{{r.record_id}}" method="post"><input type="hidden" name="id" value="{{r.record_id}}"><button>保存</button></form></td></tr>{% endfor %}</table></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>基础资料与系统管理</h1>
+  <nav>
+    {% for k,v in catalog.items() %}
+      <a class="action" href="{{url_for('catalog',name=k)}}">{{v[0]}}</a>
+    {% endfor %}
+    <a class="action" href="{{url_for('logs')}}">权限与日志</a>
+  </nav>
+  <section class="mt-3">
+    <h2>{{title}}</h2>
+    {% if name=='user' %}
+      <p>角色编号请参阅“权限与日志”。检票员使用角色 5，闸口号示例为 GATE1。角色 4 仅供乘客使用。</p>
+    {% endif %}
+    <div class="scroll">
+      <table>
+        <tr>
+          <th>记录</th>
+          {% for col in labels %}
+            <th>{{col}}</th>
+          {% endfor %}
+          <th></th>
+        </tr>
+        {% for r in rows %}
+          <tr>
+            <td>{{r.context}}</td>
+            {% for key in fields %}
+              <td>
+                <input aria-label="{{labels[loop.index0]}}" form="row{{r.record_id}}" name="{{key}}" value="{{(r[key]|int if key=='is_active' else r[key]) if r[key]!=none else ''}}">
+              </td>
+            {% endfor %}
+            <td>
+              <form id="row{{r.record_id}}" method="post">
+                <input type="hidden" name="id" value="{{r.record_id}}">
+                <button>保存</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </table>
+    </div>
+  </section>
+{% endblock %}

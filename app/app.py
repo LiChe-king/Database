@@ -7,7 +7,7 @@ from functools import wraps
 
 import pyodbc
 import qrcode
-from flask import (Flask, abort, flash, redirect, render_template, request,
+from flask import (Flask, abort, flash, g, redirect, render_template, request,
                    send_file, session, url_for)
 from qrcode.image.svg import SvgPathImage
 
@@ -18,8 +18,13 @@ import db
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-HOME = {"PASSENGER": "booking", "CLERK": "booking", "GATE": "checkin",
-        "DISPATCHER": "dispatch", "ADMIN": "reports"}
+HOME = {
+    "PASSENGER": "booking",
+    "CLERK": "booking",
+    "GATE": "checkin",
+    "DISPATCHER": "dispatch",
+    "ADMIN": "reports",
+}
 
 
 def access(*roles):
@@ -30,6 +35,14 @@ def access(*roles):
                 return redirect(url_for("login"))
             if session["role"] not in roles:
                 abort(403)
+            if session["role"] != "PASSENGER":
+                staff = db.rows("EXEC dbo.sp_CurrentStaff ?", session["uid"])
+                if not staff or staff[0]["role_code"] != session["role"]:
+                    session.clear()
+                    flash("账号权限已更改，请重新登录。")
+                    return redirect(url_for("login"))
+                session.update(name=staff[0]["user_name"], window=staff[0]["window_no"])
+            g.db_role = session["role"]
             return view(*args, **kwargs)
         return wrapped
     return decorate
@@ -69,11 +82,14 @@ def login():
             staff = db.rows("EXEC dbo.sp_LoginStaff ?,?", request.form["login"], digest)
             if staff:
                 user = staff[0]
-                gate = (user["window_no"] or "").startswith("GATE")
                 session.clear()
-                session.update(role="GATE" if gate else user["role_code"],
-                               role_name="检票员" if gate else user["role_name"],
-                               name=user["user_name"], uid=user["user_id"], window=user["window_no"])
+                session.update(
+                    role=user["role_code"],
+                    role_name=user["role_name"],
+                    name=user["user_name"],
+                    uid=user["user_id"],
+                    window=user["window_no"],
+                )
         if "role" not in session:
             flash("登录资料不匹配，请重新核对。")
     if "role" in session:
@@ -129,15 +145,15 @@ def book():
         if not found:
             abort(400, "未找到该证件对应的乘客。")
         passenger = found[0]["passenger_id"]
-    result = db.rows(db.SELL, number("service"), number("origin"), number("dest"), passenger,
-                     number("kind"), "窗口" if session["role"] == "CLERK" else "网站",
-                     session.get("uid"), request.form["prefer"], number("children"))[0]
+    result = db.rows(
+        db.SELL, number("service"), number("origin"), number("dest"), passenger,
+        number("kind"), request.form["prefer"], number("children"),
+    )[0]
     return redirect(url_for("order", ticket=result["ticket_no"]))
 
 
 def ticket_for_session(ticket):
-    rows = db.rows("EXEC dbo.sp_OpenTicket ?,?,?", ticket, session.get("passenger_id"),
-                   session.get("uid"))
+    rows = db.rows("EXEC dbo.sp_OpenTicket ?", ticket)
     if not rows:
         abort(404, "未找到可查看的车票。")
     return rows[0]
@@ -148,7 +164,7 @@ def ticket_for_session(ticket):
 @access("PASSENGER", "CLERK")
 def order(ticket):
     t = ticket_for_session(ticket)
-    items = db.rows("SELECT ticket_no,passenger_name,seat_no,fare FROM dbo.vw_TicketDetail "
+    items = db.rows("SELECT ticket_no,passenger_name,seat_no,fare FROM dbo.vw_MyTickets "
                     "WHERE order_no=? ORDER BY ticket_id", t["order_no"])
     return render_template("order.html", t=t, items=items)
 
@@ -192,10 +208,8 @@ def service():
     key = request.args.get("q", "").strip()
     pattern = "%" + key + "%"
     tickets = db.rows("""
-        SELECT TOP (50) ticket_id,ticket_no,passenger_name,line_name,line_id,from_seq,
-               service_id,order_id,order_no,order_type,seat_no,fare,status,board_at,
-               from_station,to_station,IIF(board_at>SYSDATETIME(),1,0) AS before_boarding
-        FROM dbo.vw_TicketDetail WHERE ticket_no LIKE ? OR passenger_name LIKE ?
+        SELECT TOP (50) * FROM dbo.vw_AfterSales
+        WHERE ticket_no LIKE ? OR passenger_name LIKE ?
           OR line_name LIKE ? OR order_no LIKE ? ORDER BY ticket_id DESC
     """, pattern, pattern, pattern, pattern)
     trips = db.rows("""
@@ -274,7 +288,11 @@ def stop(service_id):
 def fare(rule):
     try:
         amount = Decimal(request.form["fare"])
-        if not amount.is_finite() or not 0 <= amount <= Decimal("999999.99") or amount != amount.quantize(Decimal(".01")):
+        if (
+            not amount.is_finite()
+            or not 0 <= amount <= Decimal("999999.99")
+            or amount != amount.quantize(Decimal(".01"))
+        ):
             raise ValueError
     except (InvalidOperation, ValueError):
         abort(400, "请输入有效的两位小数票价。")
@@ -288,16 +306,36 @@ def fare(rule):
 @access("ADMIN")
 def reports():
     queries = [
-        ("日结净收款", "成功收款及改签差额减实退金额（元）", "SELECT sale_date AS label,SUM(total_amount) AS value FROM dbo.vw_ClerkDailySales GROUP BY sale_date ORDER BY sale_date"),
-        ("班次峰值上座率", "区段最多已售座位 / 定员（%）", "SELECT service_code AS label,load_rate AS value FROM dbo.vw_ServiceLoadFactor ORDER BY service_id"),
-        ("退票统计", "退票数（张）", "SELECT refund_date AS label,SUM(refund_count) AS value FROM dbo.vw_RefundSummary GROUP BY refund_date ORDER BY refund_date"),
-        ("线路净营收排行", "有效票款与退票手续费（元）", "SELECT line_name AS label,revenue AS value FROM dbo.vw_LineRevenue ORDER BY revenue DESC,line_name"),
+        (
+            "日结净收款", "成功收款及改签差额减实退金额（元）",
+            "SELECT sale_date AS label, SUM(total_amount) AS value "
+            "FROM dbo.vw_ClerkDailySales GROUP BY sale_date ORDER BY sale_date",
+        ),
+        (
+            "班次峰值上座率", "区段最多已售座位 / 定员（%）",
+            "SELECT service_code AS label, load_rate AS value "
+            "FROM dbo.vw_ServiceLoadFactor ORDER BY service_id",
+        ),
+        (
+            "退票统计", "退票数（张）",
+            "SELECT refund_date AS label, SUM(refund_count) AS value "
+            "FROM dbo.vw_RefundSummary GROUP BY refund_date ORDER BY refund_date",
+        ),
+        (
+            "线路净营收排行", "有效票款与退票手续费（元）",
+            "SELECT line_name AS label, revenue AS value "
+            "FROM dbo.vw_LineRevenue ORDER BY revenue DESC, line_name",
+        ),
     ]
     charts = []
     for title, unit, query in queries:
         rows = db.rows(query)
-        charts.append(dict(title=title, unit=unit, labels=[str(r["label"]) for r in rows],
-                           values=[str(r["value"]) for r in rows]))
+        charts.append({
+            "title": title,
+            "unit": unit,
+            "labels": [str(row["label"]) for row in rows],
+            "values": [str(row["value"]) for row in rows],
+        })
     return render_template("reports.html", charts=charts)
 
 

@@ -1,6 +1,17 @@
 USE StationTicketingDB;
 SET QUOTED_IDENTIFIER ON;
 GO
+-- 升级上一版数据库，仅迁移旧的检票员映射，后续角色修改以管理员设置为准。
+IF NOT EXISTS (SELECT 1 FROM dbo.business_code WHERE category='role' AND role_code='GATE')
+BEGIN
+    INSERT dbo.business_code(category,item_id,item_name,role_code,description)
+    VALUES ('role',5,N'检票员','GATE',N'检票及查看检票人数');
+    UPDATE dbo.sys_user SET role_id=5 WHERE role_id=2 AND window_no LIKE 'GATE%';
+END;
+IF NOT EXISTS (SELECT 1 FROM dbo.business_code WHERE category='order_status' AND item_name=N'已改签')
+    INSERT dbo.business_code(category,item_id,item_name) VALUES ('order_status',5,N'已改签');
+GO
+
 -- 认证仅返回登录身份，不向应用返回口令散列。
 CREATE OR ALTER PROCEDURE dbo.sp_LoginStaff @login varchar(20), @hash varchar(64)
 AS
@@ -8,6 +19,14 @@ SELECT u.user_id, u.user_name, u.window_no, r.role_code, r.role_name
 FROM dbo.sys_user u JOIN dbo.sys_role r ON u.role_id=r.role_id
 WHERE u.login_name=@login AND u.pwd_hash=@hash AND u.is_active=1;
 GO
+-- 每次进入员工页面重新核验当前角色，停用或调岗后旧会话立即失效。
+CREATE OR ALTER PROCEDURE dbo.sp_CurrentStaff @uid int
+AS
+SELECT u.user_name, u.window_no, r.role_code, r.role_name
+FROM dbo.sys_user u JOIN dbo.sys_role r ON u.role_id=r.role_id
+WHERE u.user_id=@uid AND u.is_active=1;
+GO
+
 CREATE OR ALTER PROCEDURE dbo.sp_FindPassenger @card varchar(18)
 AS
 SELECT passenger_id, passenger_name FROM dbo.passenger WHERE id_card=@card;
@@ -40,8 +59,6 @@ BEGIN
     IF @@ROWCOUNT=0 THROW 50092,N'票价规则不存在。',1;
 END;
 GO
-GRANT EXECUTE ON dbo.sp_AdjustFare TO db_ticket_dispatcher;
-GO
 -- 同线路改签后仅新票有效，已退票只保留手续费。
 CREATE OR ALTER VIEW dbo.vw_LineRevenue AS
 SELECT l.line_name, SUM(CASE WHEN t.status IN (N'已售',N'已检票') THEN t.fare
@@ -56,25 +73,95 @@ CREATE OR ALTER PROCEDURE dbo.sp_IdentifyPassenger @card varchar(18), @phone var
 AS
 SELECT passenger_id, passenger_name FROM dbo.passenger WHERE id_card=@card AND phone=@phone;
 GO
-CREATE OR ALTER PROCEDURE dbo.sp_OpenTicket @ticket varchar(32), @passenger bigint, @clerk int
-AS
-SELECT d.ticket_no,d.order_no,d.passenger_name,d.from_station,d.to_station,d.line_name,d.service_code,
-       d.board_at,d.arrive_at,d.distance,d.seat_no,d.ticket_type,d.free_child_count,d.fare,d.status,
-       d.pay_status,o.order_id,o.total_amount,
-       (SELECT MIN(deadline) FROM (VALUES (o.expire_at),(d.board_at)) times(deadline)) AS expire_at
-FROM dbo.vw_TicketDetail d JOIN dbo.ticket t ON d.ticket_id=t.ticket_id
-JOIN dbo.ticket_order o ON o.order_id=t.order_id
-WHERE d.ticket_no=@ticket AND ((t.passenger_id=@passenger AND o.channel=N'网站') OR o.user_id=@clerk);
+-- 售后窗口只接触办理业务所需字段，不向其开放证件号、电话等整表资料。
+CREATE OR ALTER VIEW dbo.vw_AfterSales AS
+SELECT d.ticket_id, d.ticket_no, d.order_id, d.order_no, d.order_type,
+       d.passenger_name, d.service_id, d.line_id, d.line_name, d.from_seq,
+       d.from_station, d.to_station, d.board_at, d.seat_no, d.fare, d.status,
+       old.ticket_no AS original_no, replacement.ticket_no AS replacement_no,
+       IIF(d.board_at>SYSDATETIME(),1,0) AS before_boarding
+FROM dbo.vw_TicketDetail d
+JOIN dbo.ticket t ON t.ticket_id=d.ticket_id
+LEFT JOIN dbo.ticket old ON old.ticket_id=t.original_ticket_id
+LEFT JOIN dbo.ticket replacement ON replacement.original_ticket_id=t.ticket_id;
 GO
 
-CREATE OR ALTER PROCEDURE dbo.sp_OrderHistory @passenger bigint, @clerk int
-AS
-SELECT d.order_no,d.ticket_no,d.service_code,d.from_station,d.to_station,d.board_at,d.arrive_at,d.fare,d.pay_status,d.status
-FROM dbo.vw_TicketDetail d JOIN dbo.ticket t ON t.ticket_id=d.ticket_id
+-- 只读会话身份由应用在降权前设置。个人订单不可由请求参数指定他人身份。
+CREATE OR ALTER VIEW dbo.vw_MyTickets AS
+SELECT d.ticket_id, d.ticket_no, d.order_no, d.passenger_name,
+       d.from_station, d.to_station, d.line_name, d.service_code,
+       d.board_at, d.arrive_at, d.distance, d.seat_no, d.ticket_type,
+       d.free_child_count, d.fare, d.status, d.pay_status, o.order_id,
+       o.total_amount, o.channel, old.ticket_no AS original_no,
+       replacement.ticket_no AS replacement_no,
+       COALESCE(t.fare-old.fare, replacement.fare-t.fare) AS change_difference,
+       (SELECT MIN(deadline) FROM (VALUES (o.expire_at),(d.board_at)) times(deadline)) AS expire_at
+FROM dbo.vw_TicketDetail d
+JOIN dbo.ticket t ON d.ticket_id=t.ticket_id
 JOIN dbo.ticket_order o ON o.order_id=t.order_id
-WHERE (t.passenger_id=@passenger AND o.channel=N'网站') OR o.user_id=@clerk
-ORDER BY t.ticket_id DESC;
+LEFT JOIN dbo.ticket old ON old.ticket_id=t.original_ticket_id
+LEFT JOIN dbo.ticket replacement ON replacement.original_ticket_id=t.ticket_id
+WHERE (USER_NAME()=N'u_passenger' AND o.channel=N'网站'
+       AND t.passenger_id=CONVERT(bigint, SESSION_CONTEXT(N'actor')))
+   OR (USER_NAME()=N'u_clerk' AND o.user_id=CONVERT(int, SESSION_CONTEXT(N'actor')));
 GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_OpenTicket @ticket varchar(32)
+AS
+SELECT * FROM dbo.vw_MyTickets WHERE ticket_no=@ticket;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_OrderHistory
+AS
+SELECT order_no, ticket_no, service_code, from_station, to_station, board_at,
+       arrive_at, fare, pay_status, status, original_no, replacement_no
+FROM dbo.vw_MyTickets
+ORDER BY ticket_id DESC;
+GO
+
+-- 乘客身份、售票员和渠道由当前数据库用户确定。底层建单和收款过程不直接授权。
+CREATE OR ALTER PROCEDURE dbo.sp_BookForSession
+    @service int, @origin int, @dest int, @passenger bigint, @kind int,
+    @prefer nvarchar(10), @children tinyint
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @actor bigint=CONVERT(bigint, SESSION_CONTEXT(N'actor')),
+            @clerk int, @channel nvarchar(10), @order bigint, @number varchar(32),
+            @ticket bigint, @ticket_no varchar(32), @fare decimal(8,2), @seat varchar(10);
+    IF @actor IS NULL THROW 50110,N'请先登录。',1;
+    IF USER_NAME()=N'u_passenger'
+    BEGIN
+        SET @passenger=@actor;
+        SET @channel=N'网站';
+    END
+    ELSE IF USER_NAME()=N'u_clerk'
+    BEGIN
+        SET @clerk=@actor;
+        SET @channel=N'窗口';
+    END
+    ELSE THROW 50111,N'当前身份不能售票。',1;
+
+    EXEC dbo.sp_SellTicket @service,@origin,@dest,@passenger,@kind,@channel,@clerk,@prefer,@children,
+         @order OUTPUT,@number OUTPUT,@ticket OUTPUT,@ticket_no OUTPUT,@fare OUTPUT,@seat OUTPUT;
+    SELECT @ticket_no AS ticket_no;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_PayForSession @order_id bigint, @method nvarchar(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT EXISTS (SELECT 1 FROM dbo.vw_MyTickets WHERE order_id=@order_id)
+        THROW 50112,N'无权支付此订单。',1;
+    IF USER_NAME()=N'u_passenger' AND @method<>N'模拟支付'
+        THROW 50113,N'乘客只能使用模拟支付。',1;
+    DECLARE @amount decimal(10,2);
+    EXEC dbo.sp_PayOrder @order_id,@method,@amount OUTPUT;
+    SELECT @amount AS amount;
+END;
+GO
+
 CREATE OR ALTER PROCEDURE dbo.sp_GroupBooking
     @service int,@origin int,@dest int,@cards nvarchar(max),@kind int,@user int,@prefer nvarchar(10)
 AS
@@ -217,6 +304,12 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
     BEGIN TRAN;
+    IF @role_id NOT IN (1,2,3,5) OR @role_id IS NULL
+        THROW 50114,N'请选择有效的工作人员角色。',1;
+    IF @role_id=5 AND ISNULL(@window_no,'') NOT LIKE 'GATE_%'
+        THROW 50115,N'请为检票员设置闸口号，例如 GATE1。',1;
+    IF @id=@operator AND (@role_id<>1 OR @is_active<>1)
+        THROW 50116,N'不能停用自己的管理员账号或修改自己的角色。',1;
     UPDATE dbo.sys_user SET user_name=@user_name, role_id=@role_id, window_no=@window_no, is_active=@is_active WHERE user_id=@id;
     IF @@ROWCOUNT=0 THROW 50106,N'资料记录不存在。',1;
     INSERT dbo.oplog(user_id,action,target,detail) VALUES(@operator,N'资料维护',N'sys_user',CONCAT(N'更新记录 ',@id));
@@ -294,4 +387,48 @@ BEGIN
     WHERE s.status=N'待发车' AND b.stop_at<=SYSDATETIME();
     EXEC dbo.sp_ReleaseExpiredOrders;
 END;
+GO
+
+-- 登录、后台任务和业务身份分开授权。
+GRANT EXECUTE ON dbo.sp_LoginStaff TO u_login;
+GRANT EXECUTE ON dbo.sp_CurrentStaff TO u_login;
+GRANT EXECUTE ON dbo.sp_IdentifyPassenger TO u_login;
+GRANT EXECUTE ON dbo.sp_RefreshServices TO u_jobs;
+GRANT EXECUTE ON dbo.sp_FillDemoServices TO u_jobs;
+
+GRANT SELECT ON dbo.vw_BookingStations TO db_ticket_passenger, db_ticket_clerk;
+GRANT SELECT ON dbo.vw_BookingOptions TO db_ticket_passenger, db_ticket_clerk;
+GRANT SELECT ON dbo.vw_BookingTypes TO db_ticket_passenger, db_ticket_clerk;
+GRANT SELECT ON dbo.vw_MyTickets TO db_ticket_passenger, db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_OpenTicket TO db_ticket_passenger, db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_OrderHistory TO db_ticket_passenger, db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_BookForSession TO db_ticket_passenger, db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_PayForSession TO db_ticket_passenger, db_ticket_clerk;
+
+GRANT SELECT ON dbo.vw_AfterSales TO db_ticket_clerk;
+GRANT SELECT ON dbo.vw_ActualBoarding TO db_ticket_gate, db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_FindPassenger TO db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_GroupBooking TO db_ticket_clerk;
+
+GRANT SELECT ON dbo.vw_ScheduleOptions TO db_ticket_dispatcher;
+GRANT SELECT ON dbo.vw_FareRules TO db_ticket_dispatcher;
+GRANT EXECUTE ON dbo.sp_AdjustFare TO db_ticket_dispatcher;
+GRANT EXECUTE ON dbo.sp_PlanService TO db_ticket_dispatcher;
+GRANT EXECUTE ON dbo.sp_Reschedule TO db_ticket_dispatcher;
+
+GRANT SELECT ON dbo.vw_LineRevenue TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_StationRoles TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_OperationLog TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminStation TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditStation TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminLine TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditLine TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminLineStop TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditLineStop TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminVehicle TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditVehicle TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminSeatType TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditSeatType TO db_ticket_admin;
+GRANT SELECT ON dbo.vw_AdminStaff TO db_ticket_admin;
+GRANT EXECUTE ON dbo.sp_EditStaff TO db_ticket_admin;
 GO

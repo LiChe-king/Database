@@ -1,11 +1,31 @@
-{% extends 'base.html' %}{% block content %}
-<h1>登录车站售票系统</h1><div class="grid">
-<section><h2>乘客购票</h2><form method="post" class="stack">
-<input type="hidden" name="kind" value="passenger">
-<label>身份证号<input name="card" required minlength="18" maxlength="18"></label>
-<label>预留手机号<input name="phone" type="tel" required></label>
-<button>进入购票</button></form></section>
-<section><h2>工作人员登录</h2><form method="post" class="stack">
-<label>工作账号<input name="login" autocomplete="username" required></label>
-<label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-<button>登录工作台</button></form></section></div>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>登录车站售票系统</h1>
+  <div class="grid">
+    <section>
+      <h2>乘客购票</h2>
+      <form method="post" class="stack">
+        <input type="hidden" name="kind" value="passenger">
+        <label>身份证号
+          <input name="card" required minlength="18" maxlength="18">
+        </label>
+        <label>预留手机号
+          <input name="phone" type="tel" required>
+        </label>
+        <button>进入购票</button>
+      </form>
+    </section>
+    <section>
+      <h2>工作人员登录</h2>
+      <form method="post" class="stack">
+        <label>工作账号
+          <input name="login" autocomplete="username" required>
+        </label>
+        <label>密码
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button>登录工作台</button>
+      </form>
+    </section>
+  </div>
+{% endblock %}

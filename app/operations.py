@@ -12,7 +12,11 @@ CATALOG = {
     "stop": ("线路站点", "LineStop", ["到站偏移（分钟）", "累计里程"], ["arrive_offset_min", "distance_from_start"]),
     "vehicle": ("车辆", "Vehicle", ["车辆编号", "车型"], ["vehicle_no", "vehicle_type"]),
     "seat": ("座位类型", "SeatType", ["类型", "价格系数"], ["type_name", "price_factor"]),
-    "user": ("用户与角色", "Staff", ["姓名", "角色编号", "窗口或闸口", "启用（1/0）"], ["user_name", "role_id", "window_no", "is_active"]),
+    "user": (
+        "用户与角色", "Staff",
+        ["姓名", "角色编号", "窗口或闸口", "启用（1/0）"],
+        ["user_name", "role_id", "window_no", "is_active"],
+    ),
 }
 
 
@@ -29,7 +33,7 @@ def register(app, access):
     @app.get("/orders")
     @access("CLERK", "PASSENGER")
     def history():
-        rows = db.rows("EXEC dbo.sp_OrderHistory ?,?", session.get("passenger_id"), session.get("uid"))
+        rows = db.rows("EXEC dbo.sp_OrderHistory")
         return render_template("history.html", tickets=rows)
 
     @app.post("/group")
@@ -67,9 +71,16 @@ def register(app, access):
                         day, clock, request.form["vehicle"], session["uid"])
             flash("班次已更新。")
             return redirect(url_for("schedule"))
-        trips = db.rows("SELECT * FROM dbo.vw_ServiceTimetable WHERE status=N'待发车' ORDER BY depart_date,depart_time")
-        return render_template("schedule.html", options=db.rows("SELECT * FROM dbo.vw_ScheduleOptions"),
-                               trips=upcoming(trips), today=date.today())
+        trips = db.rows(
+            "SELECT * FROM dbo.vw_ServiceTimetable "
+            "WHERE status=N'待发车' ORDER BY depart_date, depart_time"
+        )
+        return render_template(
+            "schedule.html",
+            options=db.rows("SELECT * FROM dbo.vw_ScheduleOptions"),
+            trips=upcoming(trips),
+            today=date.today(),
+        )
 
     @app.route("/admin/<name>", methods=["GET", "POST"])
     @access("ADMIN")
@@ -84,8 +95,10 @@ def register(app, access):
             db.rows(f"EXEC dbo.sp_Edit{interface} {placeholders}", request.form["id"], *values, session["uid"])
             flash("资料已保存。")
             return redirect(url_for("catalog", name=name))
-        return render_template("catalog.html", title=title, catalog=CATALOG, name=name, labels=labels, fields=fields,
-                               rows=db.rows(f"SELECT * FROM dbo.vw_Admin{interface} ORDER BY record_id"))
+        return render_template(
+            "catalog.html", title=title, catalog=CATALOG, name=name, labels=labels,
+            fields=fields, rows=db.rows(f"SELECT * FROM dbo.vw_Admin{interface} ORDER BY record_id"),
+        )
 
     @app.get("/admin/log")
     @access("ADMIN")

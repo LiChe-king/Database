@@ -1,6 +1,78 @@
-{% extends 'base.html' %}{% block content %}<h1>班次调度</h1><p><a href="#fares">查看区间票价 ↓</a></p>
-<section><h2>班次列表</h2><div class="scroll"><table><thead><tr><th>班次</th><th>线路</th><th>发车日期 / 时间</th><th>状态</th><th>停班处理</th></tr></thead><tbody>
-{% for t in trips %}<tr><td>{{t.service_code}}</td><td>{{t.line_name}}</td><td>{{t.depart_date}} {{t.depart_time}}</td><td>{{t.status}}</td><td>{% if t.status=='待发车' %}<details><summary>办理停班</summary><form class="fields" method="post" action="{{url_for('stop',service_id=t.service_id)}}"><label>原因<input name="reason" required maxlength="100"></label><button>停班并退款</button></form></details>{% endif %}</td></tr>{% endfor %}
-</tbody></table></div></section><section id="fares"><h2>区间票价调整</h2><div class="scroll"><table><thead><tr><th>线路 / 区间</th><th>座位类型</th><th>有效期</th><th>执行票价（元）</th></tr></thead><tbody>
-{% for r in rules %}<tr><td>{{r.line_name}}<small>{{r.origin}} → {{r.destination}}</small></td><td>{{r.type_name}}</td><td>{{r.valid_from or '不限'}} 至 {{r.valid_to or '不限'}}</td><td><form class="fields" method="post" action="{{url_for('fare',rule=r.fare_rule_id)}}"><input aria-label="票价" type="number" step=".01" min="0" max="999999.99" name="fare" value="{{r.fare}}" required><button>保存</button></form></td></tr>{% endfor %}
-</tbody></table></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+  <h1>班次调度</h1>
+  <p>
+    <a href="#fares">查看区间票价 ↓</a>
+  </p>
+  <section>
+    <h2>班次列表</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>班次</th>
+            <th>线路</th>
+            <th>发车日期 / 时间</th>
+            <th>状态</th>
+            <th>停班处理</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in trips %}
+            <tr>
+              <td>{{t.service_code}}</td>
+              <td>{{t.line_name}}</td>
+              <td>{{t.depart_date}} {{t.depart_time}}</td>
+              <td>{{t.status}}</td>
+              <td>
+                {% if t.status=='待发车' %}
+                  <details>
+                    <summary>办理停班</summary>
+                    <form class="fields" method="post" action="{{url_for('stop',service_id=t.service_id)}}">
+                      <label>原因
+                        <input name="reason" required maxlength="100">
+                      </label>
+                      <button>停班并退款</button>
+                    </form>
+                  </details>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section id="fares">
+    <h2>区间票价调整</h2>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>线路 / 区间</th>
+            <th>座位类型</th>
+            <th>有效期</th>
+            <th>执行票价（元）</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in rules %}
+            <tr>
+              <td>{{r.line_name}}
+                <small>{{r.origin}} → {{r.destination}}</small>
+              </td>
+              <td>{{r.type_name}}</td>
+              <td>{{r.valid_from or '不限'}} 至 {{r.valid_to or '不限'}}</td>
+              <td>
+                <form class="fields" method="post" action="{{url_for('fare',rule=r.fare_rule_id)}}">
+                  <input aria-label="票价" type="number" step=".01" min="0" max="999999.99" name="fare" value="{{r.fare}}" required>
+                  <button>保存</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

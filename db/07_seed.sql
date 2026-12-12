@@ -82,7 +82,8 @@ INSERT dbo.business_code(category,item_id,item_name,role_code,description) VALUE
 ('role',1,N'系统管理员','ADMIN',N'维护用户、权限、基础数据'),
 ('role',2,N'售票员','CLERK',N'售票、退票、改签、检票'),
 ('role',3,N'调度员','DISPATCHER',N'班次、车辆、票价'),
-('role',4,N'乘客','PASSENGER',N'自助查询与购票');
+('role',4,N'乘客','PASSENGER',N'自助查询与购票'),
+('role',5,N'检票员','GATE',N'检票及查看检票人数');
 GO
 INSERT dbo.business_code(category,item_id,item_name) VALUES
 ('transport',1,N'公路'), ('transport',2,N'铁路'),
@@ -91,7 +92,7 @@ INSERT dbo.business_code(category,item_id,item_name) VALUES
 ('notice',1,N'停班'), ('notice',2,N'改点'), ('notice',3,N'换车'),
 ('channel',1,N'窗口'), ('channel',2,N'网站'), ('channel',3,N'自助机'),
 ('order_type',1,N'普通'), ('order_type',2,N'团体'),
-('order_status',1,N'待支付'), ('order_status',2,N'已支付'), ('order_status',3,N'已取消'), ('order_status',4,N'已退款'),
+('order_status',1,N'待支付'), ('order_status',2,N'已支付'), ('order_status',3,N'已取消'), ('order_status',4,N'已退款'), ('order_status',5,N'已改签'),
 ('ticket_status',1,N'已锁定'), ('ticket_status',2,N'已售'), ('ticket_status',3,N'已检票'), ('ticket_status',4,N'已退票'), ('ticket_status',5,N'已改签'), ('ticket_status',6,N'已取消'),
 ('payment_method',1,N'现金'), ('payment_method',2,N'微信'), ('payment_method',3,N'支付宝'), ('payment_method',4,N'银行卡'), ('payment_method',5,N'模拟支付'),
 ('payment_status',1,N'成功'), ('payment_status',2,N'失败'),
@@ -217,7 +218,7 @@ BEGIN
     IF @u = 1          SET @role = 1;
     ELSE IF @u <= 26   SET @role = 2;
     ELSE IF @u <= 46   SET @role = 3;
-    ELSE               SET @role = 2;      -- 检票员复用售票员角色
+    ELSE               SET @role = 5;      -- 检票员
 
     SET @uname = SUBSTRING(N'赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎', ((@u - 1) % 50) + 1, 1)
                + SUBSTRING(N'伟芳娜秀英敏静丽强磊军洋勇艳杰涛明超霞平刚桂', ((@u * 7) % 25) + 1, 1);
