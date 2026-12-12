@@ -371,7 +371,8 @@ CREATE TABLE dbo.payment (
         REFERENCES dbo.business_code(category, item_name),
     CONSTRAINT FK_payment_pay_status FOREIGN KEY (pay_status_category, pay_status)
         REFERENCES dbo.business_code(category, item_name),
-    CONSTRAINT CK_payment_amount CHECK (amount >= 0)
+    CONSTRAINT CK_payment_amount CHECK (amount >= 0 OR
+        (trade_no IS NOT NULL AND trade_no LIKE 'CHG-%' AND pay_method=N'模拟支付')) -- 改签退差额记负数
 );
 GO
 

@@ -1,6 +1,6 @@
 """班次调整、订单查询、基础资料与系统管理页面。"""
 import json
-from datetime import date, time
+from datetime import date, datetime, time
 from flask import abort, flash, redirect, render_template, request, session, url_for
 import db
 
@@ -14,6 +14,15 @@ CATALOG = {
     "seat": ("座位类型", "SeatType", ["类型", "价格系数"], ["type_name", "price_factor"]),
     "user": ("用户与角色", "Staff", ["姓名", "角色编号", "窗口或闸口", "启用（1/0）"], ["user_name", "role_id", "window_no", "is_active"]),
 }
+
+
+def departure(trip):
+    return datetime.combine(trip["depart_date"], trip["depart_time"])
+
+
+def upcoming(trips):
+    now = datetime.now()
+    return [trip for trip in trips if departure(trip) > now]
 
 
 def register(app, access):
@@ -44,9 +53,12 @@ def register(app, access):
         if request.method == "POST":
             try:
                 day = date.fromisoformat(request.form["day"])
-                clock = time.fromisoformat(request.form["clock"]).strftime("%H:%M")
+                clock = time.fromisoformat(request.form["clock"])
             except ValueError:
                 abort(400, "发车日期或时间无效。")
+            if datetime.combine(day, clock) <= datetime.now():
+                abort(400, "请选择未来的发车时间。")
+            clock = clock.strftime("%H:%M")
             if request.form["action"] == "create":
                 db.rows("EXEC dbo.sp_PlanService ?,?,?,?,?", request.form["line"],
                         request.form["vehicle"], day, clock, request.form["seat"])
@@ -55,8 +67,9 @@ def register(app, access):
                         day, clock, request.form["vehicle"], session["uid"])
             flash("班次已更新。")
             return redirect(url_for("schedule"))
+        trips = db.rows("SELECT * FROM dbo.vw_ServiceTimetable WHERE status=N'待发车' ORDER BY depart_date,depart_time")
         return render_template("schedule.html", options=db.rows("SELECT * FROM dbo.vw_ScheduleOptions"),
-                               trips=db.rows("SELECT * FROM dbo.vw_ServiceTimetable WHERE status=N'待发车' ORDER BY depart_date,depart_time"))
+                               trips=upcoming(trips), today=date.today())
 
     @app.route("/admin/<name>", methods=["GET", "POST"])
     @access("ADMIN")

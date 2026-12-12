@@ -1,7 +1,7 @@
 import hashlib
 import io
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
@@ -98,17 +98,24 @@ def booking_options(category):
 @access("PASSENGER", "CLERK")
 def booking():
     stations = db.rows("SELECT * FROM dbo.vw_BookingStations ORDER BY station_id")
-    first = db.rows("SELECT MIN(depart_date) AS day FROM dbo.vw_ServiceTimetable "
-                    "WHERE status=N'待发车' AND depart_date>=CAST(GETDATE() AS date)")[0]["day"]
-    try:
-        day = date.fromisoformat(request.args.get("day") or str(first or date.today()))
-    except ValueError:
-        abort(400, "发车日期无效。")
     origin = request.args.get("origin", 1, type=int)
     dest = request.args.get("dest", 3, type=int)
+    selected = request.args.get("day")
+    if not selected:
+        selected = db.rows("""
+            SELECT MIN(CONVERT(date,b.stop_at)) AS day
+            FROM dbo.vw_ServiceStops b JOIN dbo.vw_ServiceStops e ON e.service_id=b.service_id
+            WHERE b.station_id=? AND e.station_id=? AND b.seq_no<e.seq_no
+              AND b.status IN (N'待发车',N'已发车') AND b.stop_at>SYSDATETIME()
+        """, origin, dest)[0]["day"] or date.today()
+    try:
+        day = date.fromisoformat(str(selected))
+    except ValueError:
+        abort(400, "发车日期无效。")
     trips = db.rows("EXEC dbo.sp_QueryTimetable ?,?,?", origin, dest, day)
     return render_template("booking.html", stations=stations, origin=origin, dest=dest,
-                           trips=trips, day=day, preferences=booking_options("preference"),
+                           trips=trips, day=day, today=date.today(),
+                           preferences=booking_options("preference"),
                            types=db.rows("SELECT * FROM dbo.vw_BookingTypes ORDER BY ticket_type_id"))
 
 
@@ -184,12 +191,22 @@ def qr(ticket):
 def service():
     key = request.args.get("q", "").strip()
     pattern = "%" + key + "%"
-    tickets = db.rows("SELECT TOP (50) ticket_id,ticket_no,passenger_name,line_name,seat_no,fare,status "
-                      "FROM dbo.vw_TicketDetail WHERE ticket_no LIKE ? OR passenger_name LIKE ? "
-                      "OR line_name LIKE ? ORDER BY ticket_id DESC", pattern, pattern, pattern)
-    trips = db.rows("SELECT service_id,service_code,line_name,depart_date,depart_time "
-                    "FROM dbo.vw_ServiceTimetable WHERE status=N'待发车' ORDER BY depart_date,depart_time")
-    return render_template("service.html", tickets=tickets, trips=trips, key=key)
+    tickets = db.rows("""
+        SELECT TOP (50) ticket_id,ticket_no,passenger_name,line_name,line_id,from_seq,
+               service_id,order_id,order_no,order_type,seat_no,fare,status,board_at,
+               from_station,to_station,IIF(board_at>SYSDATETIME(),1,0) AS before_boarding
+        FROM dbo.vw_TicketDetail WHERE ticket_no LIKE ? OR passenger_name LIKE ?
+          OR line_name LIKE ? OR order_no LIKE ? ORDER BY ticket_id DESC
+    """, pattern, pattern, pattern, pattern)
+    trips = db.rows("""
+        SELECT service_id,service_code,line_id,seq_no,stop_at
+        FROM dbo.vw_ServiceStops
+        WHERE status IN (N'待发车',N'已发车') AND stop_at>SYSDATETIME() ORDER BY stop_at
+    """)
+    by_line = {}
+    for trip in trips:
+        by_line.setdefault((trip["line_id"], trip["seq_no"]), []).append(trip)
+    return render_template("service.html", tickets=tickets, by_line=by_line, key=key)
 
 
 @app.post("/service/<int:ticket>/refund")
@@ -200,11 +217,22 @@ def refund(ticket):
     return redirect(url_for("service", q=request.form.get("q", "")))
 
 
+@app.post("/service/group/<int:order_id>/refund")
+@access("CLERK")
+def refund_group(order_id):
+    result = db.rows("EXEC dbo.sp_RefundGroupOrder ?,?,?", order_id, session["uid"],
+                     request.form.get("reason") or "团体整单退票")[0]
+    flash(f"团体整单退票成功，共 {result['refunded']} 张，手续费 ¥{result['fee']}，实退 ¥{result['net']}。")
+    return redirect(url_for("service", q=request.form.get("q", "")))
+
+
 @app.post("/service/<int:ticket>/change")
 @access("CLERK")
 def change(ticket):
     r = db.rows(db.CHANGE, ticket, number("service"), session["uid"])[0]
-    flash(f"改签成功。新票 {r['number']}，座位 {r['seat']}，应补差额 ¥{r['difference']}（负值应退）。")
+    diff = r["difference"]
+    price = f"已模拟补收 ¥{diff}" if diff > 0 else f"已模拟退回 ¥{-diff}" if diff < 0 else "无差额"
+    flash(f"改签成功。新票 {r['number']}，座位 {r['seat']}，{price}。")
     return redirect(url_for("service", q=r["number"]))
 
 
@@ -225,6 +253,10 @@ def checkin():
 @access("DISPATCHER")
 def dispatch():
     trips = db.rows("SELECT * FROM dbo.vw_ServiceTimetable ORDER BY depart_date,depart_time,service_code")
+    now = datetime.now()
+    for trip in trips:
+        if trip["status"] == "待发车" and operations.departure(trip) <= now:
+            trip["status"] = "已发车"
     rules = db.rows("SELECT * FROM dbo.vw_FareRules ORDER BY fare_rule_id")
     return render_template("dispatch.html", trips=trips, rules=rules)
 
@@ -256,10 +288,10 @@ def fare(rule):
 @access("ADMIN")
 def reports():
     queries = [
-        ("售票日结", "票面金额（元）", "SELECT sale_date AS label,SUM(total_amount) AS value FROM dbo.vw_ClerkDailySales GROUP BY sale_date ORDER BY sale_date"),
-        ("班次上座率", "上座率（%）", "SELECT service_code AS label,load_rate AS value FROM dbo.vw_ServiceLoadFactor ORDER BY service_id"),
+        ("日结净收款", "成功收款及改签差额减实退金额（元）", "SELECT sale_date AS label,SUM(total_amount) AS value FROM dbo.vw_ClerkDailySales GROUP BY sale_date ORDER BY sale_date"),
+        ("班次峰值上座率", "区段最多已售座位 / 定员（%）", "SELECT service_code AS label,load_rate AS value FROM dbo.vw_ServiceLoadFactor ORDER BY service_id"),
         ("退票统计", "退票数（张）", "SELECT refund_date AS label,SUM(refund_count) AS value FROM dbo.vw_RefundSummary GROUP BY refund_date ORDER BY refund_date"),
-        ("线路营收排行", "有效车票金额（元）", "SELECT line_name AS label,revenue AS value FROM dbo.vw_LineRevenue ORDER BY revenue DESC,line_name"),
+        ("线路净营收排行", "有效票款与退票手续费（元）", "SELECT line_name AS label,revenue AS value FROM dbo.vw_LineRevenue ORDER BY revenue DESC,line_name"),
     ]
     charts = []
     for title, unit, query in queries:

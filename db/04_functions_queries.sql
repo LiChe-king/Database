@@ -190,6 +190,9 @@ BEGIN
             @line_code VARCHAR(20),
             @hhmm      VARCHAR(5);
 
+    IF @depart_date<CONVERT(date,GETDATE()) OR
+       (@depart_date=CONVERT(date,GETDATE()) AND @depart_time<=CONVERT(time,GETDATE()))
+        THROW 50107,N'请选择未来的发车时间。',1;
     SELECT @cap = seat_capacity FROM dbo.vehicle WHERE vehicle_id = @vehicle_id;
     SELECT @line_code = line_code FROM dbo.line   WHERE line_id    = @line_id;
 
@@ -216,6 +219,39 @@ GO
    三、查询类存储过程
    ============================================================================ */
 
+/* 启动和跨日共用种子排班规则。已有排班的线路日期（含停班、改点）保持原样。 */
+CREATE OR ALTER PROCEDURE dbo.sp_FillDemoServices
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @today date=CONVERT(date,GETDATE()),@day date,@line int,@id int,@clock time(0);
+    BEGIN TRAN;
+    DECLARE slots CURSOR LOCAL STATIC READ_ONLY FOR
+        SELECT d.travel_day,l.line_id,h.clock
+        FROM dbo.line l JOIN dbo.vehicle v ON v.vehicle_id=l.line_id AND v.transport_mode=l.transport_mode
+        CROSS JOIN (VALUES (1),(2),(3),(4),(5)) n(day_no)
+        CROSS APPLY (SELECT DATEADD(day,n.day_no,@today)) d(travel_day)
+        CROSS JOIN (VALUES (CAST('08:00' AS time)),(CAST('14:30' AS time))) h(clock)
+        WHERE l.line_code LIKE 'GL[0-9][0-9]' AND l.line_id BETWEEN 1 AND 10
+          AND l.is_active=1 AND v.is_active=1
+          AND NOT EXISTS (SELECT 1 FROM dbo.service s WITH (UPDLOCK,HOLDLOCK)
+              WHERE s.depart_date=d.travel_day AND
+                    (s.line_id=l.line_id OR (s.vehicle_id=v.vehicle_id AND s.depart_time=h.clock)))
+        ORDER BY d.travel_day,l.line_id,h.clock;
+    OPEN slots;
+    FETCH NEXT FROM slots INTO @day,@line,@clock;
+    WHILE @@FETCH_STATUS=0
+    BEGIN
+        EXEC dbo.sp_CreateService @line,@line,@day,@clock,1,@id OUTPUT;
+        FETCH NEXT FROM slots INTO @day,@line,@clock;
+    END;
+    CLOSE slots;
+    DEALLOCATE slots;
+    COMMIT;
+END;
+GO
+
 /* 5) 查询某区间内可售的座位
    ----------------------------------------------------------------------------
    核心是一个 NOT EXISTS 的相关子查询：只要存在与该区间重叠的占用票，
@@ -236,6 +272,8 @@ BEGIN
             ss.is_window,
             ss.is_aisle
       FROM  dbo.fn_AvailableSeats(@service_id,@from_seq,@to_seq) AS ss
+     WHERE EXISTS (SELECT 1 FROM dbo.vw_ServiceStops WHERE service_id=@service_id
+                   AND seq_no=@from_seq AND status IN (N'待发车',N'已发车') AND stop_at>SYSDATETIME())
      ORDER BY CASE WHEN @prefer = N'靠窗' AND ss.is_window = 1 THEN 0
                    WHEN @prefer = N'过道' AND ss.is_aisle  = 1 THEN 0
                    ELSE 1 END,
@@ -256,31 +294,22 @@ AS
 BEGIN
     SET NOCOUNT ON;
 
-    SELECT  s.service_id,
-            s.service_code,
-            l.line_name,
-            l.transport_mode,
-            s.depart_date,
-            s.depart_time,
-            ls1.seq_no              AS from_seq,
-            ls2.seq_no              AS to_seq,
-            dbo.fn_CalcFare(s.line_id, ls1.seq_no, ls2.seq_no,
-                (SELECT TOP (1) seat_type_id FROM dbo.service_seat WHERE service_id=s.service_id ORDER BY seat_id), 1, s.depart_date) AS adult_fare,
-            a.max_occupied,
-            a.remaining,
-            a.total_seats,
-            ROUND(ls2.distance_from_start - ls1.distance_from_start, 2) AS distance
-      FROM  dbo.service      AS s
-      JOIN  dbo.line         AS l   ON l.line_id   = s.line_id
-      JOIN  dbo.line_station AS ls1 ON ls1.line_id = l.line_id AND ls1.station_id = @from_station_id
-      JOIN  dbo.line_station AS ls2 ON ls2.line_id = l.line_id AND ls2.station_id = @to_station_id
-                                   AND ls2.seq_no  > ls1.seq_no
-      CROSS APPLY dbo.fn_GetAvailability(s.service_id, ls1.seq_no, ls2.seq_no) AS a
-     WHERE  s.depart_date = @depart_date
-       AND  s.status      = N'待发车'
-       AND (s.depart_date>CONVERT(date,GETDATE()) OR
-            (s.depart_date=CONVERT(date,GETDATE()) AND s.depart_time>CONVERT(time,GETDATE())))
-     ORDER BY s.depart_time;
+    SELECT b.service_id,b.service_code,l.line_name,l.transport_mode,
+           b.stop_at AS board_at,e.stop_at AS arrive_at,
+           b.seq_no AS from_seq,e.seq_no AS to_seq,
+           dbo.fn_CalcFare(b.line_id,b.seq_no,e.seq_no,
+                (SELECT TOP (1) seat_type_id FROM dbo.service_seat
+                 WHERE service_id=b.service_id ORDER BY seat_id),1,@depart_date) AS adult_fare,
+           a.max_occupied,a.remaining,a.total_seats,
+           e.distance_from_start-b.distance_from_start AS distance
+    FROM dbo.vw_ServiceStops b
+    JOIN dbo.vw_ServiceStops e ON e.service_id=b.service_id AND b.seq_no<e.seq_no
+    JOIN dbo.line l ON l.line_id=b.line_id
+    CROSS APPLY dbo.fn_GetAvailability(b.service_id,b.seq_no,e.seq_no) a
+    WHERE b.station_id=@from_station_id AND e.station_id=@to_station_id
+      AND CONVERT(date,b.stop_at)=@depart_date
+      AND b.status IN (N'待发车',N'已发车') AND b.stop_at>SYSDATETIME()
+    ORDER BY b.stop_at;
 END
 GO
 
@@ -310,5 +339,5 @@ BEGIN
 END
 GO
 
-PRINT N'函数与查询类存储过程创建完成（3 个函数、5 个存储过程）。';
+PRINT N'函数与查询类存储过程创建完成（3 个函数、6 个存储过程）。';
 GO

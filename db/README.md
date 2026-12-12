@@ -1,20 +1,20 @@
 # 车站售票管理系统 — 数据库脚本说明
 
-> 对应《数据库原理实践》课程设计。18 张基本表、10 个显式索引、23 个视图、5 个触发器、3 个函数、30 个存储过程。
+> 对应《数据库原理实践》课程设计。18 张基本表、10 个显式索引、24 个视图、5 个触发器、3 个函数、33 个存储过程。
 
 ## 一、执行顺序（务必按序，每步看是否报错）
 
-首次在本机建库可直接运行项目根目录的 `init-db.cmd`，由程序依次执行下表脚本。已有售票库请直接运行 `start.cmd`。脚本 07 会清空业务数据，请勿在已有库上重跑。
+首次在本机建库可直接运行项目根目录的 `init-db.cmd`，由程序依次执行下表脚本。已使用本版脚本建库的电脑请直接运行 `start.cmd`。脚本 07 会清空业务数据，请勿在已有库上重跑。
 
 如需手工初始化新库，可在 SSMS 中按表中顺序执行。每执行完一个文件确认没有报错再继续。
 
 | 顺序 | 文件 | 内容 | 对应报告章节 |
 |---|---|---|---|
 | 1 | `01_schema.sql` | 18 张基本表、约束、角色编码唯一索引和 3 个字典视图 | 5.2 / 5.4 |
-| 2 | `02_indexes_views.sql` | 9 个索引和 5 个业务视图 | 4.3 / 5.3 |
+| 2 | `02_indexes_views.sql` | 9 个索引和 6 个业务视图 | 4.3 / 5.3 |
 | 3 | `03_triggers.sql` | 2 个序列 + 5 个触发器 | 5.3 |
-| 4 | `04_functions_queries.sql` | 3 个函数和 5 个存储过程 | 5.3 |
-| 5 | `05_transactions.sql` | 10 个事务型存储过程 | 5.3 |
+| 4 | `04_functions_queries.sql` | 3 个函数和 6 个存储过程 | 5.3 |
+| 5 | `05_transactions.sql` | 11 个事务型存储过程 | 5.3 |
 | 6 | `06_permissions.sql` | 4 个角色 + 3 个测试用户 + GRANT/DENY | 4.3 / 5.3 |
 | 7 | `07_seed.sql` | 清空业务表并加载演示数据 | 7.1 |
 | 8 | `08_application.sql` | 登录、订单、调度、管理和报表接口 | 6.3 |
@@ -45,6 +45,13 @@
 
 查询与分座都调用 `fn_AvailableSeats`。若两座车的 1A 在第一段有人、1B 在第二段有人，两段峰值占用为 1，全程可用座位为 0。相邻区段仍可复用同一座位。
 
+### 运行时接口
+
+- `sp_FillDemoServices` 复用初始化排班规则，启动与每日零点为未来五天补班。`sp_RefreshServices` 在启动和每 30 秒更新始发状态并清理过期订单。
+- `vw_ServiceStops.stop_at` 为始发时刻加本站分钟偏移。`sp_QueryTimetable` 的日期参数为上车日，返回 `board_at` 和 `arrive_at`。退改签和支付截止时间同样以本站为准。
+- `sp_RefundGroupOrder` 接收团体订单 ID、操作员 ID 和退票原因，返回退票张数、手续费与实退金额，任一成员不可退时整单回滚。
+- `vw_ClerkDailySales` 按成功支付流水与实退流水统计。改签流水只记带符号的差额。`vw_LineRevenue` 汇总有效票款及手续费。`vw_ServiceLoadFactor` 使用已售和已检票人数最多的区段计算峰值上座率。
+
 ## 四、答辩演示脚本（按顺序粘贴执行，效果最直观）
 
 ### 场景 1：区间售票与席位复用
@@ -52,7 +59,8 @@
 ```sql
 USE StationTicketingDB;
 -- 找一个 6 站的班次，看它的区段占用
-DECLARE @svc INT = (SELECT MIN(service_id) FROM dbo.service);
+DECLARE @svc INT = (SELECT MIN(service_id) FROM dbo.vw_ServiceStops
+                    WHERE status=N'待发车' AND seq_no=1 AND stop_at>SYSDATETIME());
 EXEC dbo.sp_ShowSegmentOccupancy @service_id = @svc;
 
 -- 同一座位先卖 1→3，再卖 3→6，两段不重叠 → 都成功，且落在同一座位
@@ -82,9 +90,11 @@ EXEC dbo.sp_ShowSegmentOccupancy @service_id = @svc;
 ### 场景 3：退票费率
 
 ```sql
--- 各自班次开车前 2 小时以上：10%；2 小时内：20%；开车后：报错
+-- 本站上车前至少 2 小时收 10%，不足 2 小时收 20%，到点后拒绝办理
+DECLARE @ticket bigint = (SELECT MIN(ticket_id) FROM dbo.vw_TicketDetail
+                          WHERE status=N'已售' AND board_at>SYSDATETIME());
 DECLARE @r DECIMAL(4,2), @fee DECIMAL(8,2), @amt DECIMAL(8,2);
-EXEC dbo.sp_RefundTicket @ticket_id = 5, @operator_id = 2,
+EXEC dbo.sp_RefundTicket @ticket_id = @ticket, @operator_id = 2,
      @refund_rate=@r OUTPUT, @refund_fee=@fee OUTPUT, @refund_amount=@amt OUTPUT;
 SELECT @r AS 费率, @fee AS 手续费, @amt AS 实退;
 ```

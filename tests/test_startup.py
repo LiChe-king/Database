@@ -77,14 +77,20 @@ class DeploymentTests(unittest.TestCase):
     @patch.object(startup, "create_server")
     @patch.object(startup, "BackgroundScheduler")
     @patch("builtins.print")
-    def test_one_web_server_one_scheduler(self, _print, scheduler, create_server):
+    @patch.object(db, "rows")
+    def test_one_web_server_one_scheduler(self, rows, _print, scheduler, create_server):
         ips = ["127.0.0.1", "192.168.1.20", "192.168.1.20", "203.0.113.1"]
         with patch("socket.gethostbyname_ex", return_value=("host", [], ips)):
             startup.serve(app)
         create_server.assert_called_once_with(app, listen="127.0.0.1:5000 192.168.1.20:5000")
         create_server.return_value.run.assert_called_once()
-        scheduler.return_value.add_job.assert_called_once_with(
-            db.rows, "interval", seconds=30, args=["EXEC dbo.sp_ReleaseExpiredOrders"])
+        self.assertEqual([item.args[0] for item in rows.call_args_list],
+                         ["EXEC dbo.sp_RefreshServices", "EXEC dbo.sp_FillDemoServices"])
+        scheduler.return_value.add_job.assert_any_call(
+            db.rows, "interval", seconds=30, args=["EXEC dbo.sp_RefreshServices"])
+        scheduler.return_value.add_job.assert_any_call(
+            db.rows, "cron", hour=0, minute=0, args=["EXEC dbo.sp_FillDemoServices"],
+            misfire_grace_time=None)
         scheduler.return_value.shutdown.assert_called_once()
 
     @patch.object(db, "rows")

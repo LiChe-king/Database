@@ -52,7 +52,11 @@ def check_database():
         SELECT OBJECT_ID('dbo.sp_LoginStaff','P') AS staff,
                OBJECT_ID('dbo.sp_IdentifyPassenger','P') AS passenger,
                OBJECT_ID('dbo.sp_ReleaseExpiredOrders','P') AS release_orders,
-               OBJECT_ID('dbo.sp_Reschedule','P') AS reschedule
+               OBJECT_ID('dbo.sp_Reschedule','P') AS reschedule,
+               OBJECT_ID('dbo.sp_RefreshServices','P') AS refresh_services,
+               OBJECT_ID('dbo.sp_FillDemoServices','P') AS fill_services,
+               OBJECT_ID('dbo.sp_RefundGroupOrder','P') AS group_refund,
+               OBJECT_ID('dbo.vw_ServiceStops','V') AS stops
     """)
     if not all(result[0].values()):
         raise RuntimeError("数据库缺少售票接口。请检查 01 至 08 的执行情况，勿对已有库重跑 07。")
@@ -70,6 +74,8 @@ def serve(app):
     port = os.environ.get("STATION_PORT", "5000")
     if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
         raise RuntimeError("STATION_PORT 必须是 1 至 65535 之间的整数。")
+    db.rows("EXEC dbo.sp_RefreshServices")
+    db.rows("EXEC dbo.sp_FillDemoServices")
     addresses = ["127.0.0.1", *lan_addresses()]
     listen = " ".join(f"{ip}:{port}" for ip in addresses)
     try:
@@ -78,7 +84,9 @@ def serve(app):
         raise RuntimeError(f"无法监听 {listen}，请检查网卡地址或通过 STATION_PORT 更换端口。\n{exc}") from exc
 
     scheduler = BackgroundScheduler()
-    scheduler.add_job(db.rows, "interval", seconds=30, args=["EXEC dbo.sp_ReleaseExpiredOrders"])
+    scheduler.add_job(db.rows, "interval", seconds=30, args=["EXEC dbo.sp_RefreshServices"])
+    scheduler.add_job(db.rows, "cron", hour=0, minute=0, args=["EXEC dbo.sp_FillDemoServices"],
+                      misfire_grace_time=None)
     scheduler.start()
     try:
         for ip in addresses:

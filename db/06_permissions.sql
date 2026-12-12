@@ -87,6 +87,7 @@ GRANT EXECUTE ON dbo.sp_CreateOrder         TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_AddTicket           TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_SellTicket          TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_PayOrder            TO db_ticket_clerk;
+GRANT EXECUTE ON dbo.sp_RefundGroupOrder    TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_RefundTicket        TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_ChangeTicket        TO db_ticket_clerk;
 GRANT EXECUTE ON dbo.sp_CheckIn             TO db_ticket_clerk;

@@ -143,7 +143,7 @@ BEGIN
     SET @rate = CASE WHEN @i <= 35 THEN 0.28 ELSE 0.45 END;
     SET @code = CASE WHEN @i <= 35 THEN 'GL' + RIGHT('00' + CAST(@i AS VARCHAR(2)), 2)
                      ELSE 'TL' + RIGHT('00' + CAST(@i - 35 AS VARCHAR(2)), 2) END;
-    SET @dist = 5 * 88.0 + @i;          -- 与第 6 站的累计里程保持一致
+    SET @dist = 5 * 88.0;          -- 与第 6 站的累计里程保持一致
 
     SET @st = ((@i - 1) % 52) + 1;
     SELECT @start_name = station_name FROM dbo.station WHERE station_id = @st;
@@ -165,7 +165,7 @@ BEGIN
     BEGIN
         SET @st = ((@i - 1 + @k) % 52) + 1;
         INSERT INTO dbo.line_station (line_id, station_id, seq_no, arrive_offset_min, distance_from_start)
-        VALUES (@line_id, @st, @k + 1, @k * 75 + (@i % 3) * 5, @k * 88.0 + @i);
+        VALUES (@line_id, @st, @k + 1, @k * 75, @k * 88.0);
         SET @k = @k + 1;
     END
 
@@ -279,40 +279,7 @@ GO
 /* ----------------------------------------------------------------------------
    八、班次（10 条线路 × 5 天 × 2 班 = 100 个），自动生成座位与区段槽位
    ---------------------------------------------------------------------------- */
-DECLARE @d INT = 1, @t INT, @lid INT, @vid INT, @sid INT, @stype2 INT,
-        @mode2 NVARCHAR(10), @dept_date DATE, @dept_time TIME(0), @line_cnt INT = 10;
-
-WHILE @d <= 5
-BEGIN
-    SET @dept_date = DATEADD(DAY, @d, CAST(SYSDATETIME() AS DATE));
-    SET @lid = 1;
-    WHILE @lid <= @line_cnt
-    BEGIN
-        SELECT @mode2 = transport_mode FROM dbo.line WHERE line_id = @lid;
-        SET @stype2 = CASE WHEN @mode2 = N'公路' THEN 1 ELSE 2 END;
-        SET @vid = CASE WHEN @mode2 = N'公路' THEN ((@lid - 1) % 45) + 1
-                        ELSE 45 + ((@lid - 1) % 15) + 1 END;
-
-        SET @t = 0;
-        WHILE @t <= 1
-        BEGIN
-            SET @dept_time = CASE WHEN @t = 0 THEN CAST('08:00:00' AS TIME(0))
-                                  ELSE CAST('14:30:00' AS TIME(0)) END;
-
-            EXEC dbo.sp_CreateService
-                 @line_id      = @lid,
-                 @vehicle_id   = @vid,
-                 @depart_date  = @dept_date,
-                 @depart_time  = @dept_time,
-                 @seat_type_id = @stype2,
-                 @service_id   = @sid OUTPUT;
-
-            SET @t = @t + 1;
-        END
-        SET @lid = @lid + 1;
-    END
-    SET @d = @d + 1;
-END
+EXEC dbo.sp_FillDemoServices;
 GO
 PRINT N'班次与座位数据完成。';
 GO

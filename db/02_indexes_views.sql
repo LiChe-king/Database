@@ -114,13 +114,26 @@ JOIN dbo.station      ss ON ss.station_id  = l.start_station_id
 JOIN dbo.station      es ON es.station_id  = l.end_station_id;
 GO
 
+/* 经停站时刻统一按始发日期和时间推算，可跨日。演示数据不另计停站时长。 */
+CREATE OR ALTER VIEW dbo.vw_ServiceStops AS
+SELECT s.service_id, s.service_code, s.line_id, s.status, ls.station_id, ls.seq_no,
+       ls.distance_from_start,
+       DATEADD(MINUTE,ls.arrive_offset_min,
+          DATEADD(SECOND,DATEDIFF(SECOND,CAST('00:00' AS time),s.depart_time),
+                  CAST(s.depart_date AS datetime2(0)))) AS stop_at
+FROM dbo.service s JOIN dbo.line_station ls ON ls.line_id=s.line_id;
+GO
+
 /* 视图 2：车票明细（售票员、检票员、退票窗口共用）
       LEFT JOIN 座位表，以支持"无座票"（seat_no 为 NULL）的场景 */
 CREATE OR ALTER VIEW dbo.vw_TicketDetail
 AS
 SELECT  t.ticket_id,
         t.ticket_no,
-        o.order_no,
+        o.order_no, o.order_id, o.order_type,
+        s.service_id, s.line_id,
+        orig.stop_at AS board_at, dest.stop_at AS arrive_at,
+        dest.distance_from_start-orig.distance_from_start AS distance,
         o.channel,
         o.pay_status,
         s.service_code,
@@ -147,8 +160,8 @@ FROM dbo.ticket       t
 JOIN dbo.ticket_order o   ON o.order_id       = t.order_id
 JOIN dbo.service      s   ON s.service_id     = t.service_id
 JOIN dbo.line         l   ON l.line_id        = s.line_id
-JOIN dbo.line_station orig ON orig.line_id=s.line_id AND orig.seq_no=t.from_seq
-JOIN dbo.line_station dest ON dest.line_id=s.line_id AND dest.seq_no=t.to_seq
+JOIN dbo.vw_ServiceStops orig ON orig.service_id=s.service_id AND orig.seq_no=t.from_seq
+JOIN dbo.vw_ServiceStops dest ON dest.service_id=s.service_id AND dest.seq_no=t.to_seq
 JOIN dbo.station fs ON fs.station_id=orig.station_id
 JOIN dbo.station ts ON ts.station_id=dest.station_id
 JOIN dbo.passenger p ON p.passenger_id=t.passenger_id
@@ -162,39 +175,42 @@ GO
 /* 视图 3：售票员日结报表（报表一：按窗口、按日汇总） */
 CREATE OR ALTER VIEW dbo.vw_ClerkDailySales
 AS
-SELECT  ISNULL(u.user_name, N'网站')            AS clerk_name,
-        o.channel,
-        CAST(t.created_at AS DATE)              AS sale_date,
-        COUNT(*)                                AS ticket_count,
-        SUM(t.fare)                             AS total_amount,
-        SUM(CASE WHEN t.status = N'已退票' THEN 1 ELSE 0 END)              AS refund_count,
-        SUM(CASE WHEN t.status IN (N'已售', N'已检票') THEN 1 ELSE 0 END)  AS valid_count
-FROM dbo.ticket       t
-JOIN dbo.ticket_order o ON o.order_id = t.order_id
-LEFT JOIN dbo.sys_user u ON u.user_id = o.user_id
-GROUP BY ISNULL(u.user_name, N'网站'), o.channel, CAST(t.created_at AS DATE);
+WITH cash AS (
+    -- 一笔支付只入账一次，团体订单不能按人数重复汇总。
+    SELECT o.user_id, o.channel, CAST(p.pay_time AS date) AS sale_date,
+           p.amount AS amount, 0 AS refund_count
+    FROM dbo.payment p JOIN dbo.ticket_order o ON o.order_id=p.order_id
+    WHERE p.pay_status=N'成功'
+    UNION ALL
+    SELECT COALESCE(r.operator_id,o.user_id), o.channel, CAST(r.refund_time AS date),
+           -r.refund_amount, 1
+    FROM dbo.refund r JOIN dbo.ticket t ON t.ticket_id=r.ticket_id
+    JOIN dbo.ticket_order o ON o.order_id=t.order_id
+)
+SELECT ISNULL(u.user_name,N'网站') AS clerk_name,c.channel,c.sale_date,
+       SUM(c.amount) AS total_amount,SUM(c.refund_count) AS refund_count
+FROM cash c LEFT JOIN dbo.sys_user u ON u.user_id=c.user_id
+GROUP BY c.user_id,u.user_name,c.channel,c.sale_date;
 GO
 
-/* 视图 4：班次上座率（报表三）
-      说明：此处按"售票张数 / 定员"计算，属班次级上座率；
-      区间售票场景下人公里利用率更高，但不作为本系统的统计口径。 */
-CREATE OR ALTER VIEW dbo.vw_ServiceLoadFactor
-AS
-SELECT  s.service_id,
-        s.service_code,
-        l.line_name,
-        s.depart_date,
-        s.depart_time,
-        v.seat_capacity AS total_seats,
-        COUNT(t.ticket_id)                                        AS sold_count,
-        CAST(COUNT(t.ticket_id) * 100.0 / v.seat_capacity AS DECIMAL(5,2)) AS load_rate
+/* 上座率取最繁忙区段的已售、已检票人数，不计临时锁座。 */
+CREATE OR ALTER VIEW dbo.vw_ServiceLoadFactor AS
+WITH segments AS (
+    SELECT seg.service_id,seg.segment_no,COUNT(t.ticket_id) AS passengers
+    FROM dbo.segment_occupancy seg
+    LEFT JOIN dbo.ticket t ON t.service_id=seg.service_id
+        AND t.from_seq<=seg.segment_no AND t.to_seq>seg.segment_no
+        AND t.status IN (N'已售',N'已检票')
+    GROUP BY seg.service_id,seg.segment_no
+)
+SELECT s.service_id,s.service_code,l.line_name,s.depart_date,s.depart_time,
+       v.seat_capacity AS total_seats,COALESCE(p.peak,0) AS peak_sold,
+       CAST(COALESCE(p.peak,0)*100.0/v.seat_capacity AS decimal(5,2)) AS load_rate
 FROM dbo.service s
-JOIN dbo.line    l ON l.line_id = s.line_id
+JOIN dbo.line l ON l.line_id=s.line_id
 JOIN dbo.vehicle v ON v.vehicle_id=s.vehicle_id
-LEFT JOIN dbo.ticket t
-       ON t.service_id = s.service_id
-      AND t.status IN (N'已售', N'已检票')
-GROUP BY s.service_id, s.service_code, l.line_name, s.depart_date, s.depart_time, v.seat_capacity;
+LEFT JOIN (SELECT service_id,MAX(passengers) AS peak FROM segments GROUP BY service_id) p
+    ON p.service_id=s.service_id;
 GO
 
 /* 视图 5：退票统计（报表四：按日、按线路） */

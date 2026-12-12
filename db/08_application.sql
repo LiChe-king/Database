@@ -42,12 +42,14 @@ END;
 GO
 GRANT EXECUTE ON dbo.sp_AdjustFare TO db_ticket_dispatcher;
 GO
--- 已售、已检票计入线路营收，与上座率的有效票口径一致。
+-- 同线路改签后仅新票有效，已退票只保留手续费。
 CREATE OR ALTER VIEW dbo.vw_LineRevenue AS
-SELECT s.line_name, COALESCE(SUM(t.fare),0) AS revenue
-FROM dbo.vw_ServiceLoadFactor s
-LEFT JOIN dbo.ticket t ON t.service_id=s.service_id AND t.status IN (N'已售',N'已检票')
-GROUP BY s.line_name;
+SELECT l.line_name, SUM(CASE WHEN t.status IN (N'已售',N'已检票') THEN t.fare
+                             WHEN t.status=N'已退票' THEN r.refund_fee ELSE 0 END) AS revenue
+FROM dbo.line l LEFT JOIN dbo.service s ON s.line_id=l.line_id
+LEFT JOIN dbo.ticket t ON t.service_id=s.service_id
+LEFT JOIN dbo.refund r ON r.ticket_id=t.ticket_id
+GROUP BY l.line_id,l.line_name;
 GO
 
 CREATE OR ALTER PROCEDURE dbo.sp_IdentifyPassenger @card varchar(18), @phone varchar(20)
@@ -57,8 +59,9 @@ GO
 CREATE OR ALTER PROCEDURE dbo.sp_OpenTicket @ticket varchar(32), @passenger bigint, @clerk int
 AS
 SELECT d.ticket_no,d.order_no,d.passenger_name,d.from_station,d.to_station,d.line_name,d.service_code,
-       d.depart_date,d.depart_time,d.seat_no,d.ticket_type,d.free_child_count,d.fare,d.status,
-       d.pay_status,o.order_id,o.total_amount,o.expire_at
+       d.board_at,d.arrive_at,d.distance,d.seat_no,d.ticket_type,d.free_child_count,d.fare,d.status,
+       d.pay_status,o.order_id,o.total_amount,
+       (SELECT MIN(deadline) FROM (VALUES (o.expire_at),(d.board_at)) times(deadline)) AS expire_at
 FROM dbo.vw_TicketDetail d JOIN dbo.ticket t ON d.ticket_id=t.ticket_id
 JOIN dbo.ticket_order o ON o.order_id=t.order_id
 WHERE d.ticket_no=@ticket AND ((t.passenger_id=@passenger AND o.channel=N'网站') OR o.user_id=@clerk);
@@ -66,7 +69,7 @@ GO
 
 CREATE OR ALTER PROCEDURE dbo.sp_OrderHistory @passenger bigint, @clerk int
 AS
-SELECT d.order_no,d.ticket_no,d.service_code,d.from_station,d.to_station,d.fare,d.pay_status,d.status
+SELECT d.order_no,d.ticket_no,d.service_code,d.from_station,d.to_station,d.board_at,d.arrive_at,d.fare,d.pay_status,d.status
 FROM dbo.vw_TicketDetail d JOIN dbo.ticket t ON t.ticket_id=d.ticket_id
 JOIN dbo.ticket_order o ON o.order_id=t.order_id
 WHERE (t.passenger_id=@passenger AND o.channel=N'网站') OR o.user_id=@clerk
@@ -156,8 +159,18 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
     BEGIN TRAN;
+    DECLARE @line int,@seq int;
+    SELECT @line=line_id,@seq=seq_no FROM dbo.line_station WITH (UPDLOCK,HOLDLOCK)
+    WHERE line_station_id=@id;
+    IF (@seq=1 AND (@arrive_offset_min<>0 OR @distance_from_start<>0))
+       OR EXISTS (SELECT 1 FROM dbo.line_station WITH (UPDLOCK,HOLDLOCK) WHERE line_id=@line AND
+          ((seq_no=@seq-1 AND (arrive_offset_min>=@arrive_offset_min OR distance_from_start>=@distance_from_start))
+        OR (seq_no=@seq+1 AND (arrive_offset_min<=@arrive_offset_min OR distance_from_start<=@distance_from_start))))
+        THROW 50108,N'始发站时间和里程必须为零，后续站点时间和里程须依次递增。',1;
     UPDATE dbo.line_station SET arrive_offset_min=@arrive_offset_min, distance_from_start=@distance_from_start WHERE line_station_id=@id;
     IF @@ROWCOUNT=0 THROW 50106,N'资料记录不存在。',1;
+    IF NOT EXISTS(SELECT 1 FROM dbo.line_station WHERE line_id=@line AND seq_no>@seq)
+        UPDATE dbo.line SET total_distance=@distance_from_start WHERE line_id=@line;
     INSERT dbo.oplog(user_id,action,target,detail) VALUES(@operator,N'资料维护',N'line_station',CONCAT(N'更新记录 ',@id));
     COMMIT;
 END;
@@ -250,7 +263,11 @@ BEGIN
     FROM dbo.service s WITH (UPDLOCK,HOLDLOCK) JOIN dbo.line l ON l.line_id=s.line_id
     JOIN dbo.vehicle old_vehicle ON old_vehicle.vehicle_id=s.vehicle_id
     WHERE s.service_id=@service AND s.status=N'待发车';
-    IF @old IS NULL THROW 50102,N'仅待发车班次可调整。',1;
+    IF @day<CONVERT(date,GETDATE()) OR (@day=CONVERT(date,GETDATE()) AND @clock<=CONVERT(time,GETDATE()))
+        THROW 50107,N'请选择未来的发车时间。',1;
+    IF @old IS NULL OR @date<CONVERT(date,GETDATE()) OR
+       (@date=CONVERT(date,GETDATE()) AND @time<=CONVERT(time,GETDATE()))
+        THROW 50102,N'仅待发车班次可调整。',1;
     SELECT @newcap=v.seat_capacity FROM dbo.vehicle v JOIN dbo.line l ON l.transport_mode=v.transport_mode
     WHERE v.vehicle_id=@vehicle AND l.line_id=@line AND v.is_active=1;
     IF @newcap IS NULL OR @newcap<>@cap THROW 50103,N'请选择同运输方式、同定员的替换车辆，以保留座位号。',1;
@@ -265,5 +282,16 @@ BEGIN
     IF @date<>@day OR @time<>@clock INSERT dbo.service_notice(service_id,notice_type,old_value,new_value,content,created_by)
       VALUES(@service,N'改点',CONCAT(@date,' ',@time),CONCAT(@day,' ',@clock),N'发车时间调整',@operator);
     COMMIT;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_RefreshServices
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE s SET status=N'已发车'
+    FROM dbo.service s JOIN dbo.vw_ServiceStops b ON b.service_id=s.service_id AND b.seq_no=1
+    WHERE s.status=N'待发车' AND b.stop_at<=SYSDATETIME();
+    EXEC dbo.sp_ReleaseExpiredOrders;
 END;
 GO

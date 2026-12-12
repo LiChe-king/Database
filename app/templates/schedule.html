@@ -1,5 +1,7 @@
-{% extends 'base.html' %}{% block content %}<h1>班次编排</h1><div class="grid">{% for mode in ['create','change'] %}<section><h2>{{'生成班次' if mode=='create' else '改点或换车'}}</h2>
+{% extends 'base.html' %}{% block content %}<h1>班次编排</h1><div class="grid">{% for mode in ['create','change'] %}
+{% if mode=='change' and not trips %}<section><h2>改点或换车</h2><p>暂无可调整的待发班次。</p></section>{% else %}
+<section><h2>{{'生成班次' if mode=='create' else '改点或换车'}}</h2>
 <form method="post" class="stack"><input type="hidden" name="action" value="{{mode}}">
 {% if mode=='change' %}<label>原班次<select name="service">{% for t in trips %}<option value="{{t.service_id}}">{{t.service_code}} · {{t.line_name}} · {{t.vehicle_no}}</option>{% endfor %}</select></label>{% endif %}
 {% for key,label in [('line','线路'),('vehicle','车辆'),('seat','座位类型')] if mode=='create' or key=='vehicle' %}<label>{{label}}<select name="{{key}}">{% for o in options if o.kind==key %}<option value="{{o.id}}">{{o.name}}</option>{% endfor %}</select></label>{% endfor %}
-<label>发车日期<input type="date" name="day" required></label><label>发车时间<input type="time" name="clock" required></label><button>保存班次</button></form></section>{% endfor %}</div>{% endblock %}
+<label>发车日期<input type="date" name="day" min="{{today}}" required></label><label>发车时间<input type="time" name="clock" required></label><button>保存班次</button></form></section>{% endif %}{% endfor %}</div>{% endblock %}

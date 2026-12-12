@@ -107,14 +107,15 @@ BEGIN
         IF @line_id IS NULL
             THROW 50031, N'班次不存在。', 1;
 
-        IF @svc_status <> N'待发车' OR EXISTS (
-            SELECT 1 FROM dbo.service WHERE service_id=@service_id AND
-            (depart_date < CONVERT(date,GETDATE()) OR
-             (depart_date=CONVERT(date,GETDATE()) AND depart_time<=CONVERT(time,GETDATE()))))
-            THROW 50032, N'该班次已停售、已发车或已取消，不能售票。', 1;
+        SELECT @depart_date=CONVERT(date,stop_at)
+        FROM dbo.vw_ServiceStops
+        WHERE service_id=@service_id AND seq_no=@from_seq AND stop_at>SYSDATETIME();
+        IF @@ROWCOUNT=0 OR @svc_status NOT IN (N'待发车',N'已发车')
+            THROW 50032, N'班次不可售或已过本站乘车时间。', 1;
 
         IF NOT EXISTS (SELECT 1 FROM dbo.ticket_order WITH (UPDLOCK)
-                        WHERE order_id = @order_id AND pay_status = N'待支付')
+                        WHERE order_id = @order_id AND pay_status = N'待支付'
+                          AND (expire_at IS NULL OR expire_at>SYSDATETIME()))
             THROW 50033, N'订单不存在或已不是待支付状态。', 1;
 
         /* ② 校验站序 */
@@ -265,6 +266,13 @@ BEGIN
         IF @expire IS NOT NULL AND @expire <= SYSDATETIME()
             THROW 50043, N'订单已超时，请重新下单。', 1;
 
+        IF NOT EXISTS (SELECT 1 FROM dbo.ticket WHERE order_id=@order_id AND status=N'已锁定')
+           OR EXISTS (SELECT 1 FROM dbo.ticket t
+               JOIN dbo.vw_ServiceStops b ON b.service_id=t.service_id AND b.seq_no=t.from_seq
+               WHERE t.order_id=@order_id AND (b.stop_at<=SYSDATETIME()
+                    OR b.status NOT IN (N'待发车',N'已发车')))
+            THROW 50044,N'订单没有可支付的车票或已过乘车时间。',1;
+
         INSERT INTO dbo.payment (order_id, pay_method, amount, pay_status, trade_no)
         VALUES (@order_id, @pay_method, @total, N'成功', 'SIM-' + @order_no);
 
@@ -306,15 +314,17 @@ BEGIN
     DECLARE @expired table(order_id bigint PRIMARY KEY);
     BEGIN TRY
     IF @own=1 BEGIN TRAN;
-    DECLARE @now DATETIME2(0) = SYSDATETIME();
+    DECLARE @now DATETIME2 = SYSDATETIME();
 
     UPDATE dbo.ticket_order
        SET pay_status   = N'已取消',
            cancelled_at = @now
     OUTPUT inserted.order_id INTO @expired
      WHERE pay_status = N'待支付'
-       AND expire_at IS NOT NULL
-       AND expire_at <= @now;
+       AND (expire_at <= @now OR EXISTS (
+           SELECT 1 FROM dbo.ticket t JOIN dbo.vw_ServiceStops b
+             ON b.service_id=t.service_id AND b.seq_no=t.from_seq
+           WHERE t.order_id=ticket_order.order_id AND t.status=N'已锁定' AND b.stop_at<=@now));
 
     SET @released = @@ROWCOUNT;
 
@@ -364,7 +374,7 @@ BEGIN
             @status NVARCHAR(10),
             @fare   DECIMAL(8,2),
             @depart DATETIME2(0),
-            @mins   INT,
+            @now    datetime2,
             @order_id BIGINT;
 
     BEGIN TRY
@@ -373,11 +383,9 @@ BEGIN
         SELECT @status   = t.status,
                @fare     = t.fare,
                @order_id = t.order_id,
-               @depart   = DATEADD(SECOND,
-                              DATEDIFF(SECOND, CAST('00:00:00' AS TIME), s.depart_time),
-                              CAST(s.depart_date AS DATETIME2(0)))
+               @depart   = b.stop_at
           FROM dbo.ticket AS t WITH (UPDLOCK, HOLDLOCK)
-          JOIN dbo.service AS s ON s.service_id = t.service_id
+          JOIN dbo.vw_ServiceStops b ON b.service_id=t.service_id AND b.seq_no=t.from_seq
          WHERE t.ticket_id = @ticket_id;
 
         IF @status IS NULL
@@ -389,12 +397,11 @@ BEGIN
         IF @status <> N'已售'
             THROW 50053, N'只有已售出的车票才能退票。', 1;
 
-        SET @mins = DATEDIFF(MINUTE, SYSDATETIME(), @depart);
+        SET @now=SYSDATETIME();
+        IF @now>=@depart
+            THROW 50054, N'已过本站乘车时间，不予退票。', 1;
 
-        IF @mins < 0
-            THROW 50054, N'班车已发车，不予退票。', 1;
-
-        SET @refund_rate   = CASE WHEN @mins >= 120 THEN 0.10 ELSE 0.20 END;
+        SET @refund_rate = CASE WHEN DATEADD(hour,2,@now)<=@depart THEN 0.10 ELSE 0.20 END;
         SET @refund_fee    = ROUND(@fare * @refund_rate, 2);
         SET @refund_amount = @fare - @refund_fee;
 
@@ -419,6 +426,51 @@ END
 GO
 
 
+/* 团体整单退款。先锁定订单和全部成员，校验通过后按票取整、汇总。 */
+CREATE OR ALTER PROCEDURE dbo.sp_RefundGroupOrder
+    @order_id bigint, @operator_id int, @reason nvarchar(100)=N'团体整单退票'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @own bit=IIF(@@TRANCOUNT=0,1,0), @now datetime2, @count int;
+    DECLARE @members table(ticket_id bigint PRIMARY KEY, status nvarchar(20),
+                           fare decimal(8,2), board_at datetime2(0));
+    BEGIN TRY
+        IF @own=1 BEGIN TRAN;
+        IF NOT EXISTS (SELECT 1 FROM dbo.ticket_order WITH (UPDLOCK,HOLDLOCK)
+                       WHERE order_id=@order_id AND order_type=N'团体' AND pay_status=N'已支付')
+            THROW 50055,N'仅已支付的团体订单支持整单退票。',1;
+
+        INSERT @members
+        SELECT t.ticket_id,t.status,t.fare,b.stop_at
+        FROM dbo.ticket t WITH (UPDLOCK,HOLDLOCK)
+        JOIN dbo.vw_ServiceStops b ON b.service_id=t.service_id AND b.seq_no=t.from_seq
+        WHERE t.order_id=@order_id;
+        SET @count=@@ROWCOUNT;
+        SET @now=SYSDATETIME();
+        IF @count<2 OR EXISTS (SELECT 1 FROM @members WHERE status<>N'已售' OR board_at<=@now)
+            THROW 50056,N'整单退票要求所有成员均为已售且未到乘车时间，本次未退任何车票。',1;
+
+        INSERT dbo.refund(ticket_id,refund_rate,refund_fee,refund_amount,reason,operator_id,refund_time)
+        SELECT ticket_id,rate,fee,fare-fee,@reason,@operator_id,@now
+        FROM @members
+        CROSS APPLY (VALUES (CASE WHEN DATEADD(hour,2,@now)<=board_at THEN 0.10 ELSE 0.20 END)) r(rate)
+        CROSS APPLY (VALUES (ROUND(fare*rate,2))) f(fee);
+
+        UPDATE dbo.ticket SET status=N'已退票' WHERE order_id=@order_id;
+        UPDATE dbo.ticket_order SET pay_status=N'已退款',total_amount=0 WHERE order_id=@order_id;
+        IF @own=1 COMMIT;
+        SELECT @count AS refunded,SUM(r.refund_fee) AS fee,SUM(r.refund_amount) AS net
+        FROM dbo.refund r JOIN @members m ON m.ticket_id=r.ticket_id;
+    END TRY
+    BEGIN CATCH
+        IF @own=1 AND XACT_STATE()<>0 ROLLBACK;
+        THROW;
+    END CATCH
+END;
+GO
+
 /* 7) 改签
    ----------------------------------------------------------------------------
    实现为"退旧票 + 售新票"的复合事务，二者必须同时成功或同时失败。
@@ -441,6 +493,7 @@ BEGIN
     DECLARE @own        BIT = CASE WHEN @@TRANCOUNT = 0 THEN 1 ELSE 0 END,
             @status     NVARCHAR(10),
             @old_line   INT,
+            @channel    NVARCHAR(10),
             @old_fare   DECIMAL(8,2),
             @from_seq   INT,
             @to_seq     INT,
@@ -468,11 +521,10 @@ BEGIN
                @child    = t.free_child_count,
                @order_id = t.order_id,
                @old_ord_no = o.order_no,
-               @old_depart = DATEADD(SECOND,
-                                DATEDIFF(SECOND, CAST('00:00:00' AS TIME), s.depart_time),
-                                CAST(s.depart_date AS DATETIME2(0)))
+               @channel = o.channel,
+               @old_depart = s.stop_at
           FROM dbo.ticket AS t WITH (UPDLOCK, HOLDLOCK)
-          JOIN dbo.service AS s ON s.service_id = t.service_id
+          JOIN dbo.vw_ServiceStops AS s ON s.service_id=t.service_id AND s.seq_no=t.from_seq
           JOIN dbo.ticket_order AS o ON o.order_id = t.order_id
          WHERE t.ticket_id = @ticket_id;
 
@@ -486,7 +538,7 @@ BEGIN
             THROW 50063, N'只有已售出的车票才能改签。', 1;
 
         IF SYSDATETIME() >= @old_depart
-            THROW 50064, N'原班次已发车，不能改签。', 1;
+            THROW 50064, N'已过原票本站乘车时间，不能改签。', 1;
 
         SELECT @new_line = line_id
           FROM dbo.service WHERE service_id = @new_service_id;
@@ -494,12 +546,14 @@ BEGIN
         IF @new_line IS NULL
             THROW 50065, N'目标班次不存在。', 1;
 
+        IF EXISTS(SELECT 1 FROM dbo.ticket WHERE ticket_id=@ticket_id AND service_id=@new_service_id)
+            THROW 50067,N'请选择其他班次。',1;
         IF @new_line <> @old_line
             THROW 50066, N'改签仅限同一线路的班次。', 1;
 
         /* 售新票：内部复用 sp_AddTicket，事务由本过程统一控制 */
         EXEC dbo.sp_CreateOrder
-             @channel    = N'窗口',
+             @channel    = @channel,
              @user_id    = @operator_id,
              @order_type = N'普通',
              @order_id   = @new_order  OUTPUT,
@@ -519,12 +573,13 @@ BEGIN
              @fare             = @new_fare       OUTPUT,
              @seat_no          = @new_seat_no    OUTPUT;
 
-        /* 新票直接视为已支付（改签不另行收款，差价计入应收/应退） */
+        /* 保留原支付流水，新票按差额结算。负数代表退差额。 */
+        SET @diff_amount = @new_fare - @old_fare;
         UPDATE dbo.ticket SET status = N'已售'
          WHERE ticket_id = @new_ticket_id;
 
         INSERT INTO dbo.payment (order_id, pay_method, amount, pay_status, trade_no)
-        VALUES (@new_order, N'模拟支付', @new_fare, N'成功', 'CHG-' + @dummy_no);
+        VALUES (@new_order, N'模拟支付', @diff_amount, N'成功', 'CHG-' + @dummy_no);
 
         UPDATE dbo.ticket_order
            SET pay_status = N'已支付', paid_at = SYSDATETIME()
@@ -536,8 +591,6 @@ BEGIN
         UPDATE dbo.ticket_order
            SET total_amount = total_amount - @old_fare
          WHERE order_id = @order_id;
-
-        SET @diff_amount = @new_fare - @old_fare;
 
         INSERT INTO dbo.oplog (user_id, action, target, detail)
         VALUES (@operator_id, N'改签', @old_ord_no,
@@ -634,7 +687,8 @@ BEGIN
         IF @status IS NULL
             THROW 50081, N'班次不存在。', 1;
 
-        IF @status <> N'待发车'
+        IF @status <> N'待发车' OR EXISTS (SELECT 1 FROM dbo.vw_ServiceStops
+              WHERE service_id=@service_id AND seq_no=1 AND stop_at<=SYSDATETIME())
             THROW 50082, N'只有待发车的班次才能停班。', 1;
 
         UPDATE dbo.service SET status = N'已停班' WHERE service_id = @service_id;
@@ -724,5 +778,5 @@ BEGIN
 END
 GO
 
-PRINT N'事务型存储过程创建完成（10 个）。';
+PRINT N'事务型存储过程创建完成（11 个）。';
 GO
