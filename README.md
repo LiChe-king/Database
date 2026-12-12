@@ -1,16 +1,30 @@
 # 车站售票管理系统
 
-Flask + SQL Server 的区间售票课程项目。当前工作区已准备好虚拟环境、离线依赖和前端资源，并已在本机 SQL Server Express 实例初始化 `StationTicketingDB`。
+这台 Windows 电脑负责网页、售票业务、定时任务和 SQL Server 数据库。乘客和工作人员既可以在本机使用，也可以在同一局域网内用浏览器访问。其他设备无需安装 Python、数据库或项目文件。
 
-## 在本机启动
+## 首次使用
 
-在项目根目录打开 PowerShell，执行以下命令。
+1. 在本机安装 **SQL Server 2025 数据库引擎**，确保当前 Windows 账号具有建库权限，确认实例服务正在运行。默认实例或命名实例（如 `SQLEXPRESS`）均可。本项目已有 Python 3.11 虚拟环境和离线包，本机已检测到 64 位 ODBC Driver 18。
+2. **仅新库**双击 `init-db.cmd`。它通过 Windows 身份验证在本机创建 `StationTicketingDB`，依次执行 01 至 08，加载演示数据。若同名库已存在，初始化会停止，不会重置数据。请勿手工对已有库重跑 07。无需 sqlcmd 或 SSMS。
+3. 双击 `start.cmd`，确认终端显示访问地址。以后只需这一步。日常启动会检查数据库接口，不会建库或导入数据。
+
+如果本机有多个 SQL Server 实例，请在项目根目录打开 PowerShell，明确选择一个实例。下面以 Express 为例，默认实例请把值改成 `.`。此设置仅在当前 PowerShell 会话内生效。
 
 ```powershell
-.\.venv\Scripts\python.exe .\app\app.py
+$env:STATION_SERVER = '.\SQLEXPRESS'
+.\init-db.cmd    # 已有售票库请跳过
+.\start.cmd
 ```
 
-打开 [车站售票系统](http://127.0.0.1:5000/)。终端保持打开，按 Ctrl+C 退出。每隔 30 秒，应用调用存储过程释放超时订单。登录页分为乘客和工作人员两个入口。
+## 本机与局域网访问
+
+- 本机打开 [车站售票系统](http://127.0.0.1:5000/)。其他设备打开启动窗口打印的局域网网址，例如 `http://192.168.1.20:5000/`，请以实际地址为准。所有账号也可以在本机演示，用普通窗口和隐私窗口可同时登录不同身份。
+- 服务监听本机回环和检测到的私有 IPv4 地址（10、172.16 至 172.31、192.168 网段）。更换网络后重启服务。端口被占用时，可在 PowerShell 设置 `$env:STATION_PORT = '5050'` 再运行 `.\start.cmd`。
+- 终端保持打开，按 Ctrl+C 退出。主机每 30 秒调用一次存储过程释放超时订单。关闭浏览器不会停止服务。
+- 若本机能访问而其他设备不能，请确认网络允许设备互访，并检查 Windows 防火墙。仅在可信的专用网络上按需允许本地子网访问 Web 端口。公共 Wi-Fi 可能隔离设备。SQL Server 通过本机共享内存连接，无需开放数据库端口。
+- 本项目使用 HTTP 和演示口令，仅适用于可信网络中的课程演示。不要使用真实身份信息或将端口转发到公网。
+
+## 演示账号
 
 | 身份 | 示例登录资料 | 可以办理的业务 |
 |---|---|---|
@@ -35,39 +49,23 @@ Flask + SQL Server 的区间售票课程项目。当前工作区已准备好虚�
 | 路径 | 用途 |
 |---|---|
 | `app/app.py`、`app/operations.py` | 页面路由、角色分流、业务办理与管理界面 |
+| `init-db.cmd`、`start.cmd`、`app/startup.py` | 本机建库、启动检查、网页监听和定时任务 |
 | `app/db.py`、`app/config.py` | ODBC 连接、存储过程调用和应用配置 |
 | `app/templates/`、`app/static/` | Jinja 模板、本地 Bootstrap 5、Chart.js、样式 |
 | `db/01_*.sql` 至 `db/08_*.sql` | 表结构、索引与视图、触发器、查询、事务、权限、种子数据和应用接口 |
 | `.venv/`、`.packages/` | 工作区虚拟环境、Windows x64 / CPython 3.11 对应的离线 wheel |
 | `HANDOFF.md`、`db/README.md`、`docs/` | 原项目交接说明、数据库演示和课程报告素材 |
 
-## 在另一台 Windows 电脑部署
+## 本机环境维护
 
-需要 64 位 Python 3.11、SQL Server 2022 Express 或更新版本、ODBC Driver 18。以下步骤用于新实例，当前工作区日常使用只需执行启动命令。
-
-**恢复项目内的 Python 环境**
+启动脚本优先复用项目内的 Python 环境。若缺少依赖，会从 `.packages` 离线安装。手动修复依赖和运行不依赖 SQL Server 的测试可用以下命令。
 
 ```powershell
-python -m venv .venv
-New-Item -ItemType Directory -Force .work\pip | Out-Null
-$env:TEMP = (Resolve-Path .work\pip).Path
-$env:TMP = $env:TEMP
-.\.venv\Scripts\python.exe -m pip install --no-cache-dir --no-index --find-links .\.packages -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install --no-index --find-links .\.packages -r requirements.txt
+.\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-**初始化数据库**
-
-使用有建库权限的 Windows 账号。在新实例上，通过 SSMS 按编号执行 01 至 08，或在项目根目录运行下列 PowerShell 命令。脚本 01 创建数据库和表，07 会清空业务数据并重新生成演示数据，已有业务数据的实例请勿重跑 07。
-
-```powershell
-$instance = '.\SQLEXPRESS'
-foreach ($script in Get-ChildItem .\db\*.sql | Sort-Object Name) {
-    sqlcmd -S $instance -E -C -b -f 65001 -i $script.FullName
-    if ($LASTEXITCODE -ne 0) { throw "数据库初始化停在 $($script.Name)" }
-}
-```
-
-默认采用 Windows 身份验证连接 `localhost\SQLEXPRESS`。其他实例可在启动前设置 `$env:STATION_SERVER`。可通过 `$env:STATION_SECRET` 设置持久会话密钥，默认重启应用后需重新登录。数据库文件由 SQL Server 实例管理。
+`STATION_SERVER` 仅允许本机实例。默认每次重启需重新登录，可设置 `STATION_SECRET` 保留会话密钥。不要将密钥提交到项目中。若首次建库中断，窗口会显示出错脚本和批次，请先检查新库的完成情况，避免对已有数据重复执行脚本。
 
 ## 数据库结构与余票计算
 
@@ -77,7 +75,7 @@ foreach ($script in Get-ChildItem .\db\*.sql | Sort-Object Name) {
 
 时刻表、可选座位列表和实际售票共用 `fn_AvailableSeats`。只要同一座位在所选区间内有重叠的已锁定、已售或已检票记录，该座位就不能分配。区段占用峰值单独用于统计和对账。
 
-## 验证记录
+## 历史验证记录
 
-在本机 SQL Server 2025 Express 上完成迁移，18 张基本表各有至少 50 条记录。迁移保留 400 个订单、800 张车票和 160 条检票记录，区段占用对账无差异。两座车分段占用示例中，1A 占用第一段、1B 占用第二段，时刻表余票和全程可分配座位数均为 0。
+以下结果来自原项目迁移记录，供新安装后核对。原项目在 SQL Server 2025 Express 上完成迁移，18 张基本表各有至少 50 条记录。迁移保留 400 个订单、800 张车票和 160 条检票记录，区段占用对账无差异。两座车分段占用示例中，1A 占用第一段、1B 占用第二段，时刻表余票和全程可分配座位数均为 0。
 

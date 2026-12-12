@@ -1,0 +1,102 @@
+"""不连接真实数据库，不打开网络端口。"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pyodbc
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import config
+import db
+import startup
+from app import app
+
+
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        config.local_server.cache_clear()
+        self.addCleanup(config.local_server.cache_clear)
+        self.enterContext(patch.dict(os.environ, STATION_SERVER="", STATION_PORT="5000"))
+
+    def test_local_instances(self):
+        for name, expected in [("MSSQLSERVER", "."), ("SQLEXPRESS", r".\SQLEXPRESS")]:
+            with self.subTest(name=name), patch.object(config, "installed_instances", return_value=[name]):
+                config.local_server.cache_clear()
+                self.assertIn(f"SERVER=lpc:{expected};", config.connection_string("master"))
+
+    def test_multiple_instances_require_choice(self):
+        with patch.object(config, "installed_instances", return_value=["MSSQLSERVER", "SQLEXPRESS"]):
+            with self.assertRaisesRegex(RuntimeError, "多个"):
+                config.local_server()
+            os.environ["STATION_SERVER"] = r"localhost\SQLEXPRESS"
+            self.assertEqual(config.local_server(), r".\SQLEXPRESS")
+
+    def test_no_remote_database(self):
+        for server in [r"other\SQL", "10.0.0.2", r".\SQL;SERVER=other"]:
+            with self.subTest(server=server), self.assertRaises(RuntimeError):
+                os.environ["STATION_SERVER"] = server
+                config.local_server()
+
+    @patch("builtins.print")
+    @patch.object(db, "connect")
+    def test_create_and_load_new_database(self, connect, _print):
+        cursor = connect.return_value.cursor.return_value
+        cursor.nextset.return_value = False
+        startup.initialize()
+        connect.assert_called_once_with("master")
+        sql = [call.args[0] for call in cursor.execute.call_args_list]
+        self.assertEqual(sql[0], "CREATE DATABASE StationTicketingDB")
+        self.assertNotRegex("\n".join(sql), r"(?im)^\s*GO\s*$")
+        self.assertLess(next(i for i, s in enumerate(sql) if "DELETE FROM dbo.oplog" in s),
+                        next(i for i, s in enumerate(sql) if "PROCEDURE dbo.sp_LoginStaff" in s))
+
+    @patch.object(db, "connect")
+    def test_existing_database_never_seeded(self, connect):
+        cursor = connect.return_value.cursor.return_value
+        cursor.execute.side_effect = pyodbc.Error("database already exists (1801)")
+        with self.assertRaisesRegex(RuntimeError, "已存在"):
+            startup.initialize()
+        cursor.execute.assert_called_once_with("CREATE DATABASE StationTicketingDB")
+
+    @patch("builtins.print")
+    @patch.object(db, "connect")
+    def test_failed_batch_stops_initialization(self, connect, _print):
+        cursor = connect.return_value.cursor.return_value
+        cursor.nextset.side_effect = pyodbc.Error("batch failed")
+        with self.assertRaisesRegex(RuntimeError, "01_schema.sql 第 1 批"):
+            startup.initialize()
+        self.assertEqual(cursor.execute.call_count, 2)
+
+    @patch.object(db, "rows", return_value=[{"staff": 1, "reschedule": None}])
+    def test_incomplete_database(self, rows):
+        with self.assertRaisesRegex(RuntimeError, "缺少售票接口"):
+            startup.check_database()
+
+    @patch.object(startup, "create_server")
+    @patch.object(startup, "BackgroundScheduler")
+    @patch("builtins.print")
+    def test_one_web_server_one_scheduler(self, _print, scheduler, create_server):
+        ips = ["127.0.0.1", "192.168.1.20", "192.168.1.20", "203.0.113.1"]
+        with patch("socket.gethostbyname_ex", return_value=("host", [], ips)):
+            startup.serve(app)
+        create_server.assert_called_once_with(app, listen="127.0.0.1:5000 192.168.1.20:5000")
+        create_server.return_value.run.assert_called_once()
+        scheduler.return_value.add_job.assert_called_once_with(
+            db.rows, "interval", seconds=30, args=["EXEC dbo.sp_ReleaseExpiredOrders"])
+        scheduler.return_value.shutdown.assert_called_once()
+
+    @patch.object(db, "rows")
+    def test_lan_browser_sessions(self, rows):
+        origin = "http://192.168.1.20:5000"
+        first, second = app.test_client(), app.test_client()
+        page = first.get("/", base_url=origin)
+        self.assertIn(b'href="/static/station.css"', page.data)
+        rows.return_value = [{"passenger_id": 1, "passenger_name": "测试"}]
+        result = first.post("/", base_url=origin,
+                            data={"kind": "passenger", "card": "1", "phone": "2"})
+        self.assertEqual(result.location, "/booking")
+        rows.return_value = []
+        self.assertEqual(first.get("/orders", base_url=origin).status_code, 200)
+        self.assertEqual(second.get("/orders", base_url=origin).location, "/")

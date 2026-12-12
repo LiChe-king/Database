@@ -1,11 +1,15 @@
 from contextlib import closing
 import pyodbc
-from config import CONNECTION
+import config
+
+
+def connect(database="StationTicketingDB"):
+    return pyodbc.connect(config.connection_string(database), autocommit=True, timeout=5)
 
 
 def rows(sql, *params):
     """每次借用 ODBC 池中连接，让存储过程管理事务。"""
-    with closing(pyodbc.connect(CONNECTION, autocommit=True, timeout=5)) as connection:
+    with closing(connect()) as connection:
         with closing(connection.cursor()) as cursor:
             cursor.execute(sql, *params)
             while cursor.description is None:

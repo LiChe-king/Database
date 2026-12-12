@@ -1,4 +1,3 @@
-import atexit
 import hashlib
 import io
 import re
@@ -8,7 +7,6 @@ from functools import wraps
 
 import pyodbc
 import qrcode
-from apscheduler.schedulers.background import BackgroundScheduler
 from flask import (Flask, abort, flash, redirect, render_template, request,
                    send_file, session, url_for)
 from qrcode.image.svg import SvgPathImage
@@ -19,6 +17,7 @@ import db
 
 app = Flask(__name__)
 app.secret_key = config.SECRET_KEY
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 HOME = {"PASSENGER": "booking", "CLERK": "booking", "GATE": "checkin",
         "DISPATCHER": "dispatch", "ADMIN": "reports"}
 
@@ -274,9 +273,6 @@ operations.register(app, access)
 
 
 if __name__ == "__main__":
-    scheduler = BackgroundScheduler()
-    scheduler.add_job(db.rows, "interval", seconds=30, args=["EXEC dbo.sp_ReleaseExpiredOrders"])
-    scheduler.start()
-    atexit.register(scheduler.shutdown)
-    app.run(use_reloader=False)
+    from startup import main
+    main(app)
 
