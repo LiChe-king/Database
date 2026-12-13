@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -113,24 +114,47 @@ def booking_options(category):
 @app.get("/booking")
 @access("PASSENGER", "CLERK")
 def booking():
-    stations = db.rows("SELECT * FROM dbo.vw_BookingStations ORDER BY station_id")
-    origin = request.args.get("origin", 1, type=int)
-    dest = request.args.get("dest", 3, type=int)
-    selected = request.args.get("day")
-    if not selected:
-        selected = db.rows("""
-            SELECT MIN(CONVERT(date,b.stop_at)) AS day
-            FROM dbo.vw_ServiceStops b JOIN dbo.vw_ServiceStops e ON e.service_id=b.service_id
-            WHERE b.station_id=? AND e.station_id=? AND b.seq_no<e.seq_no
-              AND b.status IN (N'待发车',N'已发车') AND b.stop_at>SYSDATETIME()
-        """, origin, dest)[0]["day"] or date.today()
+    mode = request.args.get("mode", "公路")
+    if mode not in ("公路", "铁路"):
+        abort(400, "请选择公路或铁路。")
+    # 用真实可售区间生成联动选项，改点、跨日和新增线路均无需写死站号。
+    pairs = db.rows("""
+        SELECT b.station_id AS origin, e.station_id AS dest,
+               MIN(CONVERT(date,b.stop_at)) AS first_day
+        FROM dbo.vw_ServiceStops b JOIN dbo.vw_ServiceStops e
+          ON b.service_id=e.service_id AND b.seq_no<e.seq_no
+        JOIN dbo.vw_ServiceTimetable s ON s.service_id=b.service_id
+        WHERE s.transport_mode=? AND b.status IN (N'待发车',N'已发车')
+          AND b.stop_at>SYSDATETIME()
+        GROUP BY b.station_id,e.station_id
+        ORDER BY MIN(s.line_code),MIN(b.seq_no),MIN(e.seq_no)
+    """, mode)
+    stations = db.rows("SELECT * FROM dbo.vw_BookingStations WHERE transport_mode=?", mode)
+    names = {s["station_id"]: s["station_name"] for s in stations}
+    destinations = {}
+    first_days = {}
+    for pair in pairs:
+        start, end = pair["origin"], pair["dest"]
+        if start in names and end in names:
+            destinations.setdefault(start, []).append(end)
+            first_days[start, end] = pair["first_day"]
+    origin = request.args.get("origin", next(iter(destinations), None), type=int)
+    ends = destinations.get(origin, [])
+    dest = request.args.get("dest", ends[min(1, len(ends)-1)] if ends else None, type=int)
+    if destinations and dest not in ends:
+        flash("该区间暂无后续班次，请重新选择车站。")
+        return redirect(url_for("booking", mode=mode))
     try:
-        day = date.fromisoformat(str(selected))
+        day = date.fromisoformat(request.args["day"]) if request.args.get("day") else first_days.get((origin, dest), date.today())
     except ValueError:
         abort(400, "发车日期无效。")
-    trips = db.rows("EXEC dbo.sp_QueryTimetable ?,?,?", origin, dest, day)
-    return render_template("booking.html", stations=stations, origin=origin, dest=dest,
-                           trips=trips, day=day, today=date.today(),
+    rows = db.rows("EXEC dbo.sp_QueryTimetable ?,?,?,?", origin, dest, day, mode) if ends else []
+    trips = {}
+    for row in rows:
+        trips.setdefault(row["service_id"], []).append(row)
+    return render_template("booking.html", names=names, destinations=destinations,
+                           origin=origin, dest=dest, mode=mode, trips=trips.values(),
+                           day=day, today=date.today(), first_day=first_days.get((origin, dest)),
                            preferences=booking_options("preference"),
                            types=db.rows("SELECT * FROM dbo.vw_BookingTypes ORDER BY ticket_type_id"))
 
@@ -147,7 +171,7 @@ def book():
         passenger = found[0]["passenger_id"]
     result = db.rows(
         db.SELL, number("service"), number("origin"), number("dest"), passenger,
-        number("kind"), request.form["prefer"], number("children"),
+        number("kind"), request.form["prefer"], number("children"), number("seat_type"),
     )[0]
     return redirect(url_for("order", ticket=result["ticket_no"]))
 
@@ -164,7 +188,7 @@ def ticket_for_session(ticket):
 @access("PASSENGER", "CLERK")
 def order(ticket):
     t = ticket_for_session(ticket)
-    items = db.rows("SELECT ticket_no,passenger_name,seat_no,fare FROM dbo.vw_MyTickets "
+    items = db.rows("SELECT ticket_no,passenger_name,seat_type,seat_no,fare FROM dbo.vw_MyTickets "
                     "WHERE order_no=? ORDER BY ticket_id", t["order_no"])
     return render_template("order.html", t=t, items=items)
 
@@ -212,14 +236,13 @@ def service():
         WHERE ticket_no LIKE ? OR passenger_name LIKE ?
           OR line_name LIKE ? OR order_no LIKE ? ORDER BY ticket_id DESC
     """, pattern, pattern, pattern, pattern)
-    trips = db.rows("""
-        SELECT service_id,service_code,line_id,seq_no,stop_at
-        FROM dbo.vw_ServiceStops
-        WHERE status IN (N'待发车',N'已发车') AND stop_at>SYSDATETIME() ORDER BY stop_at
-    """)
+    eligible = [t["ticket_id"] for t in tickets
+                if t["status"] == "已售" and t["before_boarding"] and not t["original_no"]]
+    trips = db.rows("EXEC dbo.sp_ChangeOptions ?", json.dumps(eligible)) if eligible else []
     by_line = {}
     for trip in trips:
-        by_line.setdefault((trip["line_id"], trip["seq_no"]), []).append(trip)
+        group = (trip["line_id"], trip["from_seq"], trip["to_seq"], trip["ticket_type_id"])
+        by_line.setdefault(group, []).append(trip)
     return render_template("service.html", tickets=tickets, by_line=by_line, key=key)
 
 
@@ -243,7 +266,11 @@ def refund_group(order_id):
 @app.post("/service/<int:ticket>/change")
 @access("CLERK")
 def change(ticket):
-    r = db.rows(db.CHANGE, ticket, number("service"), session["uid"])[0]
+    choice = re.fullmatch(r"([0-9]{1,9})-([0-9]{1,9})", request.form.get("target", ""))
+    if not choice:
+        abort(400, "请选择目标班次和席别。")
+    service_id, seat_type = map(int, choice.groups())
+    r = db.rows(db.CHANGE, ticket, service_id, session["uid"], seat_type)[0]
     diff = r["difference"]
     price = f"已模拟补收 ¥{diff}" if diff > 0 else f"已模拟退回 ¥{-diff}" if diff < 0 else "无差额"
     flash(f"改签成功。新票 {r['number']}，座位 {r['seat']}，{price}。")

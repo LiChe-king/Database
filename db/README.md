@@ -1,6 +1,6 @@
 # 车站售票管理系统 — 数据库脚本说明
 
-> 对应《数据库原理实践》课程设计。18 张基本表、11 个显式索引、26 个视图、5 个触发器、3 个函数、36 个存储过程。
+> 对应《数据库原理实践》课程设计。18 张基本表、11 个显式索引、26 个视图、5 个触发器、4 个函数、38 个存储过程。
 
 [开发交接](../HANDOFF.md) · [字段、键与外键](字段目录.md) · [只读核验](../tools/verify_handoff.sql)
 
@@ -8,7 +8,7 @@
 
 首次在本机建库可直接运行项目根目录的 `init-db.cmd`，由程序依次执行下表脚本。已使用本版脚本建库的电脑请直接运行 `start.cmd`。脚本 07 会清空业务数据，请勿在已有库上重跑。
 
-上一个版本的数据库可通过项目根目录的 `.\start.cmd --upgrade-db` 升级，05、06、08 在同一个事务中执行。旧版通过 GATE 闸口识别的售票员在首次升级时迁移到检票员角色。
+上一个版本的数据库可通过项目根目录的 `.\start.cmd --upgrade-db` 升级，04、05、06、08 及铁路数据准备、滚动补班在同一个事务中执行。旧版通过 GATE 闸口识别的售票员在首次升级时迁移到检票员角色。
 
 如需手工初始化新库，可在 SSMS 中按表中顺序执行。每执行完一个文件确认没有报错再继续。
 
@@ -17,7 +17,7 @@
 | 1 | `01_schema.sql` | 18 张基本表、约束、角色编码唯一索引和 3 个字典视图 | 5.2 / 5.4 |
 | 2 | `02_indexes_views.sql` | 9 个索引和 6 个业务视图 | 4.3 / 5.3 |
 | 3 | `03_triggers.sql` | 2 个序列 + 5 个触发器 | 5.3 |
-| 4 | `04_functions_queries.sql` | 3 个函数和 6 个存储过程 | 5.3 |
+| 4 | `04_functions_queries.sql` | 4 个函数和 7 个存储过程 | 5.3 |
 | 5 | `05_transactions.sql` | 改签自引用外键、筛选唯一索引及 11 个事务型存储过程 | 5.3 |
 | 6 | `06_permissions.sql` | 5 个业务角色、7 个无登录用户及基础接口授权 | 4.3 / 5.3 |
 | 7 | `07_seed.sql` | 清空业务表并加载演示数据 | 7.1 |
@@ -33,15 +33,19 @@
 
 | 表 | 行数 | 表 | 行数 |
 |---|---|---|---|
-| station | 52 | service | 100 |
-| line | 50 | service_seat | 4,820 |
-| line_station | 300 | segment_occupancy | 500 |
+| station | 72 | service | 130 |
+| line | 50 | service_seat | 6,620 |
+| line_station | 300 | segment_occupancy | 650 |
 | vehicle | 60 | passenger | 300 |
-| sys_user | 50 | ticket_order | 400 |
-| fare_rule | 60 | ticket | 800 |
-| service_notice | 60 | payment | 360 |
-| oplog | 300 | refund | 80 |
-| checkin | 160 | business_code | 53 |
+| sys_user | 50 | ticket_order | 520 |
+| fare_rule | 60 | ticket | 1,040 |
+| service_notice | 60 | payment | 468 |
+| oplog | 300 | refund | 104 |
+| checkin | 208 | business_code | 53 |
+
+上表为新建库实测值。52 个公路站和 20 个铁路站分别服务两类线路。公路 10 条线 × 5 天 × 2 班共有 4,820 个普通座。铁路 5 条线 × 3 天 × 2 班共有 1,200 个硬座、600 个硬卧。两个席别共用同一批 30 个班次。每班生成 4 单 8 票，每单分两段，铁路订单交替选择硬座和硬卧。
+
+升级不会执行 07。仅迁移尚无班次、站序与名称符合原始样本的 TL 线路。旧库原有的票价规则保留，调价界面隐藏与运输方式不匹配的旧规则。演示铁路规则覆盖第 1 至 6、2 至 5、1 至 5 站，其他区间按公式计算。补班和交易后用 [只读核验](../tools/verify_handoff.sql) 查看实际规模。
 
 业务字典的候选键为（类别，编号）和（类别，名称）。类别由引用表的计算列确定，复合外键把各字段限定在对应类别中。`seat_type`、`ticket_type`、`sys_role` 是字典视图，分别提供 6 种席别、4 个票种和 5 个角色。座位偏好和支付方式由 `vw_BookingOptions` 提供。
 
@@ -53,10 +57,13 @@
 
 ### 运行时接口
 
-- `sp_FillDemoServices` 复用初始化排班规则，启动与每日零点为未来五天补班。`sp_RefreshServices` 在启动和每 30 秒更新始发状态并清理过期订单。
-- `vw_ServiceStops.stop_at` 为始发时刻加本站分钟偏移。`sp_QueryTimetable` 的日期参数为上车日，返回 `board_at` 和 `arrive_at`。退改签和支付截止时间同样以本站为准。
+- `sp_FillDemoServices` 复用初始化排班规则，启动与每日零点为公路未来五天、铁路未来三天补班。`sp_RefreshServices` 在启动和每 30 秒更新始发状态并清理过期订单。
+- `vw_ServiceStops.stop_at` 为始发时刻加本站分钟偏移。`sp_QueryTimetable` 的日期参数为上车日，可选第四参数为运输方式。按班次与席别返回上下车时刻、席别编号、席别名、成人价、该席别总数及余票。退改签和支付截止时间同样以本站为准。
 - `sp_RefundGroupOrder` 接收团体订单 ID、操作员 ID 和退票原因，返回退票张数、手续费与实退金额，任一成员不可退时整单回滚。
 - `vw_ClerkDailySales` 按成功支付流水与实退流水统计。改签流水只记带符号的差额。`vw_LineRevenue` 汇总有效票款及手续费。`vw_ServiceLoadFactor` 使用已售和已检票人数最多的区段计算峰值上座率。
+- `sp_PlanService` 将混排选项 0 转成硬座 2 和混排标记，`sp_GenServiceSeats` 把最后三分之一（向下取整）生成为硬卧 4。公路只能使用普通座 1。
+- `sp_QueryAvailableSeats`、`sp_SellTicket`、`sp_AddTicket`、`sp_BookForSession`、`sp_GroupBooking`、`sp_ChangeTicket` 在末尾增加可选的 `@seat_type_id`。座位列表可不筛选，混排售票必须指定。错误 50117 表示编排不合法，50118 表示未选席别，50035 表示该区间所选席别无余票。
+- `sp_ChangeOptions` 接收当前售后页的车票编号 JSON 数组，按相同线路、上下车站序和原票种提供候选班次、席别、余票与报价。网页过滤原班次，提交时由改签过程复核。
 
 ### 接口定位
 
@@ -76,7 +83,7 @@
 | 员工及日志 | `sp_EditStaff` | `vw_AdminStaff`、`vw_StationRoles`、`vw_OperationLog` |
 | 库存对账及经营报表 | `sp_CheckConsistency` 供维护人员核对区段占用 | `vw_ClerkDailySales`、`vw_ServiceLoadFactor`、`vw_RefundSummary`、`vw_LineRevenue` |
 
-**核对票价与库存**　[04](04_functions_queries.sql) 中的 `fn_CalcFare` 按上车日匹配区间定价，有匹配规则时应用票种折扣，否则用里程差、线路费率、席别系数和折扣计算。查余票用 `fn_GetAvailability`，核对具体座位用 `fn_AvailableSeats`。排查占用冲突时，先看 `IX_ticket_seat_range` 覆盖的班次、座位、起止站序和票状态。
+**核对票价与库存**　[04](04_functions_queries.sql) 中的 `fn_CalcFare` 按上车日匹配区间定价，有匹配规则时应用票种折扣，否则用里程差、线路费率、席别系数和折扣计算。按席别查余票用 `fn_ClassAvailability`，整班用 `fn_GetAvailability`，核对具体座位用 `fn_AvailableSeats`。排查占用冲突时，先看 `IX_ticket_seat_range` 覆盖的班次、座位、起止站序和票状态。
 
 **排查写入异常**　[03](03_triggers.sql) 中的 `trg_ticket_Occupy_Insert`、`trg_ticket_Occupy_Update`、`trg_ticket_Occupy_Delete` 按车票变更维护区段计数。另两个触发器 `trg_ticket_CheckOverlap` 和 `trg_ticket_NoRefundAfterCheckin` 负责拒绝座位冲突和已检票后退票。不要手工修改计数掩盖差异。
 
@@ -175,7 +182,7 @@ EXEC dbo.sp_CheckConsistency;
 
 ### 需要验证写入时
 
-在有演示数据的测试库中执行 `.\.venv\Scripts\python.exe -B tests\verify_sql.py -v`。脚本需要 1 号线路至少两个距离始发超过 3 小时、1 至 3 站区间余票至少两张的班次，并使用种子员工与乘客。测试会临时修改费率、售票和退改签，事务结束后回滚，编号可能跳号。
+在有演示数据的测试库中执行 `.\.venv\Scripts\python.exe -B tests\verify_sql.py -v`。脚本需要 TL01 有两个次日起可售的混排班次，且 1 号线路至少两个距离始发超过 3 小时、1 至 3 站区间余票至少两张的班次，并使用种子员工与乘客。测试会临时修改费率、售票和退改签，事务结束后回滚，编号可能跳号。
 
 ## 五、常见报错处理
 

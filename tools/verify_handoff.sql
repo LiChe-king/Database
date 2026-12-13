@@ -109,3 +109,25 @@ SELECT
     (SELECT COALESCE(SUM(total_amount),0) FROM dbo.vw_ClerkDailySales) AS net_cash,
     (SELECT COALESCE(SUM(revenue),0) FROM dbo.vw_LineRevenue) AS line_net,
     (SELECT COUNT(*) FROM dbo.vw_ServiceLoadFactor WHERE load_rate NOT BETWEEN 0 AND 100) AS invalid_load;
+
+-- 先按席位统计，再关联票量，避免区间复用导致席位数翻倍。
+WITH inventory AS (
+    SELECT l.transport_mode,st.type_name,COUNT(DISTINCT s.service_id) AS services,COUNT(*) AS seats
+    FROM dbo.service s JOIN dbo.line l ON l.line_id=s.line_id
+    JOIN dbo.service_seat ss ON ss.service_id=s.service_id
+    JOIN dbo.seat_type st ON st.seat_type_id=ss.seat_type_id
+    GROUP BY l.transport_mode,st.type_name
+), issued AS (
+    SELECT l.transport_mode,d.seat_type,COUNT(*) AS tickets FROM dbo.vw_TicketDetail d
+    JOIN dbo.line l ON l.line_id=d.line_id GROUP BY l.transport_mode,d.seat_type
+)
+SELECT i.*,COALESCE(t.tickets,0) AS tickets FROM inventory i LEFT JOIN issued t
+  ON t.transport_mode=i.transport_mode AND t.seat_type=i.type_name;
+
+SELECT COUNT(*) AS invalid_seat_plans
+FROM dbo.service s JOIN dbo.vehicle v ON v.vehicle_id=s.vehicle_id
+JOIN dbo.line l ON l.line_id=s.line_id
+WHERE l.transport_mode<>v.transport_mode
+   OR v.seat_capacity<>(SELECT COUNT(*) FROM dbo.service_seat ss WHERE ss.service_id=s.service_id)
+   OR EXISTS (SELECT 1 FROM dbo.service_seat ss WHERE ss.service_id=s.service_id AND
+        ((l.transport_mode=N'公路' AND ss.seat_type_id<>1) OR (l.transport_mode=N'铁路' AND ss.seat_type_id=1)));

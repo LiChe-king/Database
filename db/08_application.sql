@@ -32,7 +32,9 @@ AS
 SELECT passenger_id, passenger_name FROM dbo.passenger WHERE id_card=@card;
 GO
 CREATE OR ALTER VIEW dbo.vw_BookingStations AS
-SELECT station_id, station_name FROM dbo.station;
+SELECT DISTINCT s.station_id,s.station_name,l.transport_mode
+FROM dbo.station s JOIN dbo.line_station x ON x.station_id=s.station_id
+JOIN dbo.line l ON l.line_id=x.line_id WHERE s.is_active=1 AND l.is_active=1;
 GO
 CREATE OR ALTER VIEW dbo.vw_BookingOptions AS
 SELECT category, item_id, item_name FROM dbo.business_code
@@ -42,13 +44,14 @@ CREATE OR ALTER VIEW dbo.vw_BookingTypes AS
 SELECT ticket_type_id, type_name FROM dbo.ticket_type WHERE needs_seat=1;
 GO
 CREATE OR ALTER VIEW dbo.vw_FareRules AS
-SELECT f.fare_rule_id, l.line_name, a.station_name AS origin, b.station_name AS destination,
+SELECT f.fare_rule_id, l.transport_mode, l.line_name, a.station_name AS origin, b.station_name AS destination,
        t.type_name, f.fare, f.valid_from, f.valid_to
 FROM dbo.fare_rule f JOIN dbo.line l ON l.line_id=f.line_id
 JOIN dbo.seat_type t ON t.seat_type_id=f.seat_type_id
 JOIN dbo.line_station x ON x.line_id=f.line_id AND x.seq_no=f.from_seq
 JOIN dbo.line_station y ON y.line_id=f.line_id AND y.seq_no=f.to_seq
-JOIN dbo.station a ON a.station_id=x.station_id JOIN dbo.station b ON b.station_id=y.station_id;
+JOIN dbo.station a ON a.station_id=x.station_id JOIN dbo.station b ON b.station_id=y.station_id
+WHERE (l.transport_mode=N'公路' AND f.seat_type_id=1) OR (l.transport_mode=N'铁路' AND f.seat_type_id<>1);
 GO
 CREATE OR ALTER PROCEDURE dbo.sp_AdjustFare @rule int, @fare decimal(8,2)
 AS
@@ -76,7 +79,7 @@ GO
 -- 售后窗口只接触办理业务所需字段，不向其开放证件号、电话等整表资料。
 CREATE OR ALTER VIEW dbo.vw_AfterSales AS
 SELECT d.ticket_id, d.ticket_no, d.order_id, d.order_no, d.order_type,
-       d.passenger_name, d.service_id, d.line_id, d.line_name, d.from_seq,
+       d.passenger_name, d.service_id, d.line_id, d.line_name, d.from_seq, d.to_seq, t.ticket_type_id, d.seat_type, d.service_code,
        d.from_station, d.to_station, d.board_at, d.seat_no, d.fare, d.status,
        old.ticket_no AS original_no, replacement.ticket_no AS replacement_no,
        IIF(d.board_at>SYSDATETIME(),1,0) AS before_boarding
@@ -90,7 +93,7 @@ GO
 CREATE OR ALTER VIEW dbo.vw_MyTickets AS
 SELECT d.ticket_id, d.ticket_no, d.order_no, d.passenger_name,
        d.from_station, d.to_station, d.line_name, d.service_code,
-       d.board_at, d.arrive_at, d.distance, d.seat_no, d.ticket_type,
+       d.board_at, d.arrive_at, d.distance, d.seat_no, d.seat_type, d.ticket_type,
        d.free_child_count, d.fare, d.status, d.pay_status, o.order_id,
        o.total_amount, o.channel, old.ticket_no AS original_no,
        replacement.ticket_no AS replacement_no,
@@ -114,7 +117,7 @@ GO
 CREATE OR ALTER PROCEDURE dbo.sp_OrderHistory
 AS
 SELECT order_no, ticket_no, service_code, from_station, to_station, board_at,
-       arrive_at, fare, pay_status, status, original_no, replacement_no
+       arrive_at, seat_type, seat_no, fare, pay_status, status, original_no, replacement_no
 FROM dbo.vw_MyTickets
 ORDER BY ticket_id DESC;
 GO
@@ -122,7 +125,7 @@ GO
 -- 乘客身份、售票员和渠道由当前数据库用户确定。底层建单和收款过程不直接授权。
 CREATE OR ALTER PROCEDURE dbo.sp_BookForSession
     @service int, @origin int, @dest int, @passenger bigint, @kind int,
-    @prefer nvarchar(10), @children tinyint
+    @prefer nvarchar(10), @children tinyint,@seat_type_id int=NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -143,7 +146,7 @@ BEGIN
     ELSE THROW 50111,N'当前身份不能售票。',1;
 
     EXEC dbo.sp_SellTicket @service,@origin,@dest,@passenger,@kind,@channel,@clerk,@prefer,@children,
-         @order OUTPUT,@number OUTPUT,@ticket OUTPUT,@ticket_no OUTPUT,@fare OUTPUT,@seat OUTPUT;
+         @order OUTPUT,@number OUTPUT,@ticket OUTPUT,@ticket_no OUTPUT,@fare OUTPUT,@seat OUTPUT,@seat_type_id;
     SELECT @ticket_no AS ticket_no;
 END;
 GO
@@ -163,7 +166,7 @@ END;
 GO
 
 CREATE OR ALTER PROCEDURE dbo.sp_GroupBooking
-    @service int,@origin int,@dest int,@cards nvarchar(max),@kind int,@user int,@prefer nvarchar(10)
+    @service int,@origin int,@dest int,@cards nvarchar(max),@kind int,@user int,@prefer nvarchar(10),@seat_type_id int=NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -185,7 +188,7 @@ BEGIN
         BEGIN
             SELECT @p=passenger FROM @members WHERE seq=@i;
             EXEC dbo.sp_AddTicket @ord,@service,@origin,@dest,@p,@kind,@prefer,0,
-                @tid OUTPUT,@tn OUTPUT,@fare OUTPUT,@seat OUTPUT;
+                @tid OUTPUT,@tn OUTPUT,@fare OUTPUT,@seat OUTPUT,@seat_type_id;
             IF @i=0 SET @first=@tn;
             SET @i+=1;
         END;
@@ -324,9 +327,10 @@ SELECT l.log_id,l.log_time,u.user_name,l.action,l.target,l.detail
 FROM dbo.oplog l LEFT JOIN dbo.sys_user u ON l.user_id=u.user_id;
 GO
 CREATE OR ALTER VIEW dbo.vw_ScheduleOptions AS
-SELECT 'line' AS kind,line_id AS id,line_name AS name FROM dbo.line WHERE is_active=1
-UNION ALL SELECT 'vehicle',vehicle_id,CONCAT(vehicle_no,N' · ',transport_mode,N' · ',seat_capacity,N'座') FROM dbo.vehicle WHERE is_active=1
-UNION ALL SELECT 'seat',seat_type_id,type_name FROM dbo.seat_type;
+SELECT 'line' AS kind,line_id AS id,CONCAT(line_code,N' · ',line_name) AS name,transport_mode FROM dbo.line WHERE is_active=1
+UNION ALL SELECT 'vehicle',vehicle_id,CONCAT(vehicle_no,N' · ',transport_mode,N' · ',seat_capacity,N'座'),transport_mode FROM dbo.vehicle WHERE is_active=1
+UNION ALL SELECT 'seat',seat_type_id,type_name,IIF(seat_type_id=1,N'公路',N'铁路') FROM dbo.seat_type
+UNION ALL SELECT 'seat',0,N'硬座 + 硬卧（约 2:1）',N'铁路';
 GO
 CREATE OR ALTER PROCEDURE dbo.sp_PlanService @line int,@vehicle int,@day date,@clock time(0),@seat int
 AS
@@ -340,8 +344,9 @@ BEGIN
     IF EXISTS(SELECT 1 FROM dbo.service WITH (UPDLOCK,HOLDLOCK) WHERE depart_date=@day
       AND depart_time=@clock AND (line_id=@line OR vehicle_id=@vehicle))
         THROW 50101,N'该时段的线路或车辆已有班次。',1;
-    DECLARE @id int;
-    EXEC dbo.sp_CreateService @line,@vehicle,@day,@clock,@seat,@id OUTPUT;
+    DECLARE @id int,@mixed bit=IIF(@seat=0,1,0);
+    IF @mixed=1 SET @seat=2;
+    EXEC dbo.sp_CreateService @line,@vehicle,@day,@clock,@seat,@id OUTPUT,@mixed;
     COMMIT;
 END;
 GO
@@ -389,6 +394,26 @@ BEGIN
 END;
 GO
 
+-- 一次查询当前售后页所需的不同区间。提交时在 sp_AddTicket 的班次锁内再验库存。
+CREATE OR ALTER PROCEDURE dbo.sp_ChangeOptions @ids nvarchar(max)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    WITH requests AS (
+        SELECT DISTINCT s.line_id,t.from_seq,t.to_seq,t.ticket_type_id
+        FROM dbo.ticket t JOIN dbo.service s ON s.service_id=t.service_id
+        JOIN OPENJSON(@ids) j ON t.ticket_id=CONVERT(bigint,j.value)
+        WHERE t.status=N'已售' AND t.original_ticket_id IS NULL
+    )
+    SELECT r.*,b.service_id,b.service_code,b.stop_at,a.seat_type_id,a.seat_type,a.remaining,
+           dbo.fn_CalcFare(r.line_id,r.from_seq,r.to_seq,a.seat_type_id,r.ticket_type_id,CONVERT(date,b.stop_at)) AS fare
+    FROM requests r JOIN dbo.vw_ServiceStops b ON b.line_id=r.line_id AND b.seq_no=r.from_seq
+    CROSS APPLY dbo.fn_ClassAvailability(b.service_id,r.from_seq,r.to_seq) a
+    WHERE b.status IN (N'待发车',N'已发车') AND b.stop_at>SYSDATETIME() AND a.remaining>0
+    ORDER BY b.stop_at,b.service_id,a.seat_type_id;
+END;
+GO
+GRANT EXECUTE ON dbo.sp_ChangeOptions TO db_ticket_clerk;
 -- 登录、后台任务和业务身份分开授权。
 GRANT EXECUTE ON dbo.sp_LoginStaff TO u_login;
 GRANT EXECUTE ON dbo.sp_CurrentStaff TO u_login;

@@ -93,7 +93,8 @@ CREATE OR ALTER PROCEDURE dbo.sp_AddTicket
     @ticket_id        BIGINT       OUTPUT,
     @ticket_no        VARCHAR(32)  OUTPUT,
     @fare             DECIMAL(8,2) OUTPUT,
-    @seat_no          VARCHAR(10)  OUTPUT
+    @seat_no          VARCHAR(10)  OUTPUT,
+    @seat_type_id     INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -104,7 +105,6 @@ BEGIN
             @depart_date  DATE,
             @svc_status   NVARCHAR(10),
             @station_cnt  INT,
-            @seat_type_id INT,
             @n            BIGINT;
 
     BEGIN TRY
@@ -136,15 +136,20 @@ BEGIN
             THROW 50034, N'上下车站序非法。', 1;
 
         /* ③ 已持有班次更新锁，从全程可用的座位中按偏好分配。 */
+        IF @seat_type_id IS NULL AND EXISTS (
+            SELECT 1 FROM dbo.service_seat WHERE service_id=@service_id
+            HAVING MIN(seat_type_id)<>MAX(seat_type_id))
+            THROW 50118,N'该班次有多个席别，请先选择席别。',1;
         SELECT TOP (1) @seat_no=ss.seat_no, @seat_type_id=ss.seat_type_id
           FROM dbo.fn_AvailableSeats(@service_id,@from_seq,@to_seq) ss
+         WHERE (@seat_type_id IS NULL OR ss.seat_type_id=@seat_type_id)
          ORDER BY CASE WHEN @prefer = N'靠窗' AND ss.is_window = 1 THEN 0
                        WHEN @prefer = N'过道' AND ss.is_aisle  = 1 THEN 0
                        ELSE 1 END,
                   ss.seat_id;
 
         IF @@ROWCOUNT = 0
-            THROW 50035, N'该区间已无可用座位。', 1;
+            THROW 50035, N'所选席别在该区间已无可用座位，请重新查询。', 1;
 
         IF NOT EXISTS (SELECT 1 FROM dbo.ticket_type WHERE ticket_type_id=@ticket_type_id AND needs_seat=1)
             THROW 50036,N'请选择占座票种。',1;
@@ -197,7 +202,8 @@ CREATE OR ALTER PROCEDURE dbo.sp_SellTicket
     @ticket_id        BIGINT       OUTPUT,
     @ticket_no        VARCHAR(32)  OUTPUT,
     @fare             DECIMAL(8,2) OUTPUT,
-    @seat_no          VARCHAR(10)  OUTPUT
+    @seat_no          VARCHAR(10)  OUTPUT,
+    @seat_type_id     INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -227,7 +233,8 @@ BEGIN
              @ticket_id        = @ticket_id  OUTPUT,
              @ticket_no        = @ticket_no  OUTPUT,
              @fare             = @fare       OUTPUT,
-             @seat_no          = @seat_no    OUTPUT;
+             @seat_no          = @seat_no    OUTPUT,
+             @seat_type_id     = @seat_type_id;
 
         IF @own = 1 COMMIT;
     END TRY
@@ -495,7 +502,8 @@ CREATE OR ALTER PROCEDURE dbo.sp_ChangeTicket
     @new_ticket_id  BIGINT        OUTPUT,
     @new_ticket_no  VARCHAR(32)   OUTPUT,
     @new_seat_no    VARCHAR(10)   OUTPUT,
-    @diff_amount    DECIMAL(8,2)  OUTPUT
+    @diff_amount    DECIMAL(8,2)  OUTPUT,
+    @seat_type_id   INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -595,7 +603,8 @@ BEGIN
              @ticket_id        = @new_ticket_id  OUTPUT,
              @ticket_no        = @new_ticket_no  OUTPUT,
              @fare             = @new_fare       OUTPUT,
-             @seat_no          = @new_seat_no    OUTPUT;
+             @seat_no          = @new_seat_no    OUTPUT,
+             @seat_type_id     = @seat_type_id;
 
         /* 保留原支付流水，新票按差额结算。负数代表退差额。 */
         SET @diff_amount = @new_fare - @old_fare;

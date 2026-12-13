@@ -40,9 +40,10 @@ def register(app, access):
     @access("CLERK")
     def group():
         cards = request.form["cards"].split()
-        result = db.rows("EXEC dbo.sp_GroupBooking ?,?,?,?,?,?,?", request.form["service"],
+        result = db.rows("EXEC dbo.sp_GroupBooking ?,?,?,?,?,?,?,?", request.form["service"],
                          request.form["origin"], request.form["dest"], json.dumps(cards),
-                         request.form["kind"], session["uid"], request.form["prefer"])[0]
+                         request.form["kind"], session["uid"], request.form["prefer"],
+                         request.form["seat_type"])[0]
         return redirect(url_for("order", ticket=result["ticket_no"]))
 
     @app.get("/boarding")
@@ -77,7 +78,7 @@ def register(app, access):
         )
         return render_template(
             "schedule.html",
-            options=db.rows("SELECT * FROM dbo.vw_ScheduleOptions"),
+            options=db.rows("SELECT * FROM dbo.vw_ScheduleOptions ORDER BY kind,id"),
             trips=upcoming(trips),
             today=date.today(),
         )

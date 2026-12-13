@@ -56,7 +56,7 @@ def rows(sql, *params):
         return scoped_query(connection, role, actor, sql, *params)
 
 
-SELL = "EXEC dbo.sp_BookForSession ?,?,?,?,?,?,?"
+SELL = "EXEC dbo.sp_BookForSession ?,?,?,?,?,?,?,?"
 PAY = "EXEC dbo.sp_PayForSession ?,?"
 
 
@@ -68,7 +68,7 @@ SELECT @fee AS fee, @net AS net;
 
 CHANGE = """
 DECLARE @id bigint,@no varchar(32),@seat varchar(10),@diff decimal(8,2);
-EXEC dbo.sp_ChangeTicket ?,?,?,N'无',@id OUTPUT,@no OUTPUT,@seat OUTPUT,@diff OUTPUT;
+EXEC dbo.sp_ChangeTicket ?,?,?,N'无',@id OUTPUT,@no OUTPUT,@seat OUTPUT,@diff OUTPUT,?;
 SELECT @no AS number,@seat AS seat,@diff AS difference;
 """
 

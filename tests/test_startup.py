@@ -62,6 +62,9 @@ class DeploymentTests(unittest.TestCase):
         sql = "\n".join(call.args[0] for call in cursor.execute.call_args_list)
         self.assertNotIn("CREATE DATABASE", sql)
         self.assertNotIn("DELETE FROM dbo.oplog", sql)
+        self.assertIn("fn_ClassAvailability", sql)
+        self.assertIn("EXEC dbo.sp_PrepareDemoRail", sql)
+        self.assertIn("EXEC dbo.sp_FillDemoServices", sql)
         self.assertIn("UX_ticket_original", sql)
         self.assertIn("db_ticket_gate", sql)
         self.assertIn("sp_BookForSession", sql)
@@ -113,6 +116,16 @@ class DeploymentTests(unittest.TestCase):
             db.rows, "cron", hour=0, minute=0, args=["EXEC dbo.sp_FillDemoServices"],
             misfire_grace_time=None)
         scheduler.return_value.shutdown.assert_called_once()
+
+    @patch.object(startup, "create_server")
+    @patch.object(startup, "BackgroundScheduler")
+    @patch("builtins.print")
+    @patch.object(db, "rows")
+    def test_local_only(self, rows, _print, scheduler, create_server):
+        with patch.object(startup, "lan_addresses") as addresses:
+            startup.serve(app, local_only=True)
+        addresses.assert_not_called()
+        create_server.assert_called_once_with(app, listen="127.0.0.1:5000")
 
     @patch.object(db, "rows")
     def test_lan_browser_sessions(self, rows):

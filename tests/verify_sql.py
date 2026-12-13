@@ -26,6 +26,73 @@ class DatabaseTests(unittest.TestCase):
         self.sql("EXEC sys.sp_set_session_context N'actor', ?", actor)
         return db.scoped_query(self.conn, role, None, statement, *args)
 
+    def railway(self):
+        rows = self.sql("""
+            SELECT TOP (2) s.service_id, s.depart_date, a.station_id AS origin, b.station_id AS dest
+            FROM dbo.service s JOIN dbo.line l ON s.line_id=l.line_id
+            JOIN dbo.line_station a ON a.line_id=l.line_id AND a.seq_no=1
+            JOIN dbo.line_station b ON b.line_id=l.line_id AND b.seq_no=3
+            WHERE l.line_code='TL01' AND s.status=N'待发车' AND s.depart_date>CAST(GETDATE() AS date)
+              AND (SELECT COUNT(*) FROM dbo.fn_ClassAvailability(s.service_id,1,3) WHERE remaining>=2)=2
+            ORDER BY s.depart_date,s.depart_time
+        """)
+        self.assertEqual(len(rows), 2, "请先补齐未来的铁路演示班次")
+        return rows
+
+    def test_rail_class_inventory_and_change(self):
+        source, target = self.railway()
+        sid = source["service_id"]
+
+        def availability():
+            rows = self.as_user("PASSENGER", 1, "EXEC dbo.sp_QueryTimetable ?,?,?,?",
+                                source["origin"], source["dest"], source["depart_date"], "铁路")
+            return {r["seat_type_id"]: r for r in rows if r["service_id"] == sid}
+
+        before = availability()
+        self.assertEqual([before[k]["total_seats"] for k in (2, 4)], [40, 20])
+        self.assertGreater(before[4]["adult_fare"], before[2]["adult_fare"])
+        ticket = self.as_user("PASSENGER", 1, db.SELL, sid, 1, 3, 1, 1, "靠窗", 0, 4)[0]
+        old = self.as_user("PASSENGER", 1, "EXEC dbo.sp_OpenTicket ?", ticket["ticket_no"])[0]
+        self.assertEqual(old["seat_type"], before[4]["seat_type"])
+        self.assertEqual(old["fare"], before[4]["adult_fare"])
+        self.assertIn(old["seat_no"][-1], "AD")
+        after = availability()
+        self.assertEqual(after[4]["remaining"], before[4]["remaining"]-1)
+        self.assertEqual(after[2]["remaining"], before[2]["remaining"])
+        self.as_user("PASSENGER", 1, db.PAY, old["order_id"], "模拟支付")
+        options = self.as_user("CLERK", 2, "EXEC dbo.sp_ChangeOptions ?", str([old["ticket_id"]]))
+        quote = next(r for r in options if r["service_id"] == target["service_id"] and r["seat_type_id"] == 2)
+        changed = self.as_user("CLERK", 2, db.CHANGE, old["ticket_id"], target["service_id"], 2, 2)[0]
+        self.assertEqual(changed["difference"], quote["fare"]-old["fare"])
+        self.assertEqual(availability()[4]["remaining"], before[4]["remaining"])
+        new = self.as_user("PASSENGER", 1, "EXEC dbo.sp_OpenTicket ?", changed["number"])[0]
+        self.assertEqual(new["seat_type"], quote["seat_type"])
+        self.as_user("CLERK", 2, db.REFUND, new["ticket_id"], 2, "回滚测试")
+        self.assertFalse(self.sql("EXEC dbo.sp_CheckConsistency"))
+        self.net()
+
+    def test_rail_sold_out_no_fallback(self):
+        sid = self.railway()[0]["service_id"]
+        seats = self.as_user("CLERK", 2, "EXEC dbo.sp_QueryAvailableSeats ?,1,3,N'无',4", sid)
+        for i in range(len(seats)):
+            self.as_user("CLERK", 2, db.SELL, sid, 1, 3, i+1, 1, "无", 0, 4)
+        rows = self.sql("SELECT * FROM dbo.fn_ClassAvailability(?,1,3) ORDER BY seat_type_id", sid)
+        self.assertEqual(rows[1]["remaining"], 0)
+        self.assertGreater(rows[0]["remaining"], 0)
+        with self.assertRaisesRegex(pyodbc.Error, "50035"):
+            self.as_user("CLERK", 2, db.SELL, sid, 1, 3, 100, 1, "无", 0, 4)
+
+    def test_mixed_class_must_be_explicit(self):
+        with self.assertRaisesRegex(pyodbc.Error, "50118"):
+            self.as_user("PASSENGER", 1, db.SELL, self.railway()[0]["service_id"], 1, 3, 1, 1, "无", 0, None)
+
+    def test_dispatch_rejects_rail_class_on_bus(self):
+        with self.assertRaisesRegex(pyodbc.Error, "50117"):
+            self.as_user("DISPATCHER", 27, """
+                DECLARE @day date=DATEADD(day,30,GETDATE());
+                EXEC dbo.sp_PlanService 1,1,@day,'06:30',0
+            """)
+
     def test_permissions(self):
         for role, user in db.USERS.items():
             with self.subTest(role=role), closing(db.connect()) as conn:
@@ -61,7 +128,7 @@ class DatabaseTests(unittest.TestCase):
 
     def book(self):
         source, target = self.services()
-        ticket = self.as_user("PASSENGER", 1, db.SELL, source, 1, 3, 2, 1, "无", 0)[0]
+        ticket = self.as_user("PASSENGER", 1, db.SELL, source, 1, 3, 2, 1, "无", 0, 1)[0]
         opened = self.as_user("PASSENGER", 1, "EXEC dbo.sp_OpenTicket ?", ticket["ticket_no"])[0]
         self.assertFalse(self.as_user("PASSENGER", 2, "EXEC dbo.sp_OpenTicket ?", ticket["ticket_no"]))
         return opened, target
@@ -83,7 +150,7 @@ class DatabaseTests(unittest.TestCase):
         old, target = self.book()
         self.as_user("PASSENGER", 1, db.PAY, old["order_id"], "模拟支付")
         self.sql("UPDATE dbo.line SET base_rate=? WHERE line_id=1", rate)
-        change = self.as_user("CLERK", 2, db.CHANGE, old["ticket_id"], target, 2)[0]
+        change = self.as_user("CLERK", 2, db.CHANGE, old["ticket_id"], target, 2, 1)[0]
         new = self.as_user("PASSENGER", 1, "EXEC dbo.sp_OpenTicket ?", change["number"])[0]
         original = self.as_user("PASSENGER", 1, "EXEC dbo.sp_OpenTicket ?", old["ticket_no"])[0]
         self.assertEqual(original["pay_status"], "已改签")
@@ -111,7 +178,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertLess(new["change_difference"], 0)
         self.assertEqual(self.net(), baseline + new["fare"])
         with self.assertRaisesRegex(pyodbc.Error, "50068"):
-            self.as_user("CLERK", 2, db.CHANGE, new["ticket_id"], self.services()[0], 2)
+            self.as_user("CLERK", 2, db.CHANGE, new["ticket_id"], self.services()[0], 2, 1)
 
     def test_group_and_order_ownership(self):
         source, target = self.services()
@@ -121,7 +188,7 @@ class DatabaseTests(unittest.TestCase):
         )[0]["ticket_no"]
         ticket = self.as_user("CLERK", 2, "EXEC dbo.sp_OpenTicket ?", number)[0]
         self.as_user("CLERK", 2, db.PAY, ticket["order_id"], "现金")
-        result = self.as_user("CLERK", 3, db.CHANGE, ticket["ticket_id"], target, 3)[0]
+        result = self.as_user("CLERK", 3, db.CHANGE, ticket["ticket_id"], target, 3, 1)[0]
         self.assertEqual(result["difference"], Decimal("0.00"))
         other = self.as_user("CLERK", 2, "EXEC dbo.sp_OpenTicket ?", result["number"])[0]
         self.assertEqual(other["channel"], "窗口")

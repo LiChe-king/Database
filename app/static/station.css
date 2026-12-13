@@ -210,3 +210,121 @@ th {
         width: 100%;
     }
 }
+
+/* 公路和铁路共用行程卡。席别明细在对应班次内独立展开。 */
+.search-panel, .journey {
+    box-shadow: 0 3px 12px #123e4007;
+}
+.modes {
+    gap: .4rem;
+    margin-bottom: 1.25rem;
+    border-bottom: 1px solid #dae5e2;
+}
+.modes a {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    padding: 0 1rem .85rem;
+    color: #516966;
+    border-bottom: 3px solid transparent;
+}
+.modes a:hover, .modes [aria-current] {
+    color: #006960;
+    border-color: #067870;
+    font-weight: 700;
+}
+.route-search label {
+    flex: 1 1 175px;
+    min-width: 0;
+}
+.route-search select, .route-search input, .route-search button {
+    height: 2.8rem;
+    font-size: 1rem;
+}
+.results-title {
+    margin-top: 2rem;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .5rem;
+}
+.journey { padding-bottom: .65rem }
+.times {
+    display: flex;
+    align-items: baseline;
+    gap: 1.25rem;
+    font-variant-numeric: tabular-nums;
+}
+.times b { font-size: 1.65rem }
+.times small { font-weight: 400 }
+.distance {
+    color: #516966;
+    padding: 0 1.2rem .25rem;
+    border-bottom: 1px solid #9db5b0;
+    font-size: .84rem;
+}
+.route-label { text-align: right }
+.route-label span {
+    color: #006960;
+    background: #e3f3f0;
+    border-radius: .25rem;
+    padding: .15rem .4rem;
+    font-weight: 650;
+}
+.route-label small { margin-top: .4rem }
+.journey .trip { margin-bottom: 1.2rem }
+.fare-row {
+    margin: 0;
+    border-top: 1px solid #e0e9e8;
+}
+.fare-row > summary {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr auto;
+    padding: .8rem 0;
+    align-items: center;
+    gap: .5rem;
+    color: #294544;
+    font-size: .9rem;
+}
+.fare-row > summary::-webkit-details-marker { display: none }
+.fare-row b { font-size: 1.05rem }
+.fare-row strong { color: #af4817; font-size: 1.15rem }
+.choose {
+    text-align: center;
+    color: white;
+    border-radius: .4rem;
+    background: #067870;
+    padding: .45rem 1.6rem;
+}
+.fare-row[open] .choose { font-size: 0; background: #416462 }
+.fare-row[open] .choose::after { content: "收起"; font-size: .9rem }
+.fare-row summary:hover .choose { background: #005e59 }
+.fare-row [inert] .choose { background: #697977 }
+.purchase {
+    background: #f3f8f7;
+    margin: 0 0 1rem;
+    padding: 1rem;
+    border-radius: .45rem;
+}
+.purchase textarea { border: 1px solid #b3c4c2; border-radius: .35rem }
+.stack, .stack label, .stack select { min-width: 0; width: 100% }
+@media(max-width:600px) {
+    .modes a { padding-inline: .35rem }
+    .route-search label { flex-basis: 100% }
+    .route-search button { width: 100% }
+    .route-label { text-align: left }
+    .times { width: 100%; justify-content: space-between; gap: .4rem }
+    .distance { padding-inline: .45rem }
+    .fare-row > summary { grid-template-columns: 1fr 1fr auto; gap: .15rem }
+    .fare-row summary span:nth-child(2) { grid-row: 2; font-size: .8rem }
+    .fare-row summary span:nth-child(n+3) { grid-row: 1 / 3 }
+    .choose { padding-inline: .75rem }
+    dl { grid-template-columns: 6rem minmax(0,1fr); overflow-wrap: anywhere }
+}
+@media(max-width:720px) {
+    .bar { justify-content: space-between; gap: .75rem }
+    .bar nav { order: 3; flex-basis: 100%; gap: .7rem 1rem }
+    .bar nav a { white-space: nowrap }
+    .identity { font-size: .87rem; gap: .5rem }
+}

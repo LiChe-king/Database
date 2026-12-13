@@ -99,7 +99,7 @@ INSERT dbo.business_code(category,item_id,item_name) VALUES
 ('preference',1,N'无'), ('preference',2,N'靠窗'), ('preference',3,N'过道');
 GO
 
-/* 三、车站（52 个） */
+/* 三、公路车站（52 个，铁路站在第七节补齐） */
 INSERT INTO dbo.station (station_name, city, station_grade) VALUES
 (N'南宁埌东汽车站', N'南宁', N'一级'), (N'南宁江南汽车站', N'南宁', N'一级'),
 (N'柳州汽车总站',   N'柳州', N'一级'), (N'桂林汽车总站',   N'桂林', N'一级'),
@@ -195,7 +195,7 @@ BEGIN
     BEGIN
         SET @vmode = N'铁路';
         SET @cap   = 60;
-        SET @vtype = N'CRH380A 动车组';
+        SET @vtype = N'铁路演示编组';
         SET @vno   = 'CRH' + RIGHT('0000' + CAST(3800 + @v AS VARCHAR(5)), 4);
     END
 
@@ -239,46 +239,21 @@ GO
 
 
 /* ----------------------------------------------------------------------------
-   七、票价规则（60 条：旺季上浮，演示"票价变动"）
+   七、演示区间价。公路普通座 30 条，铁路硬座和硬卧共 30 条。
    ---------------------------------------------------------------------------- */
-DECLARE @l INT = 1, @stype INT, @pair INT, @fs INT, @ts INT, @base DECIMAL(8,2);
-WHILE @l <= 10
-BEGIN
-    SET @stype = 1;
-    WHILE @stype <= 3
-    BEGIN
-        SET @pair = 1;
-        WHILE @pair <= 2
-        BEGIN
-            SET @fs = CASE WHEN @pair = 1 THEN 1 ELSE 2 END;
-            SET @ts = CASE WHEN @pair = 1 THEN 6 ELSE 5 END;
-
-            SELECT @base = ROUND((ls2.distance_from_start - ls1.distance_from_start)
-                                 * l.base_rate * st.price_factor, 2)
-              FROM dbo.line l
-              JOIN dbo.line_station ls1 ON ls1.line_id = l.line_id AND ls1.seq_no = @fs
-              JOIN dbo.line_station ls2 ON ls2.line_id = l.line_id AND ls2.seq_no = @ts
-              JOIN dbo.seat_type st ON st.seat_type_id = @stype
-             WHERE l.line_id = @l;
-
-            INSERT INTO dbo.fare_rule (line_id, seat_type_id, from_seq, to_seq, fare,
-                                       valid_from, valid_to, remark)
-            VALUES (@l, @stype, @fs, @ts, ROUND(@base * 1.15, 2),
-                    '2026-12-01', '2027-02-28', N'春运期间上浮 15%');
-
-            SET @pair = @pair + 1;
-        END
-        SET @stype = @stype + 1;
-    END
-    SET @l = @l + 1;
-END
+INSERT dbo.fare_rule(line_id,seat_type_id,from_seq,to_seq,fare,valid_from,valid_to,remark)
+SELECT l.line_id,1,p.a,p.b,ROUND(dbo.fn_CalcFare(l.line_id,p.a,p.b,1,1,GETDATE())*1.15,2),
+       '2026-12-01','2027-02-28',N'旺季上浮 15%'
+FROM dbo.line l CROSS JOIN (VALUES(1,6),(2,5),(1,5)) p(a,b)
+WHERE l.line_id BETWEEN 1 AND 10;
+EXEC dbo.sp_PrepareDemoRail;
 GO
 PRINT N'票价规则数据完成。';
 GO
 
 
 /* ----------------------------------------------------------------------------
-   八、班次（10 条线路 × 5 天 × 2 班 = 100 个），自动生成座位与区段槽位
+   八、班次（公路 100 班 + 铁路 5 条线路 × 3 天 × 2 班），自动生成座位与区段槽位
    ---------------------------------------------------------------------------- */
 EXEC dbo.sp_FillDemoServices;
 GO
@@ -320,16 +295,17 @@ GO
        8   → 待支付（10%）
        9   → 已支付后退票（10%）
    ---------------------------------------------------------------------------- */
-DECLARE @svc INT, @mod INT, @kk INT, @pr1 BIGINT, @pr2 BIGINT,
+DECLARE @rail bit, @seat_type int, @svc INT, @mod INT, @kk INT, @pr1 BIGINT, @pr2 BIGINT,
         @ord BIGINT, @ono VARCHAR(32),
         @tk1 BIGINT, @tn1 VARCHAR(32), @fr1 DECIMAL(8,2), @sn1 VARCHAR(10),
         @tk2 BIGINT, @tn2 VARCHAR(32), @fr2 DECIMAL(8,2), @sn2 VARCHAR(10),
         @paid DECIMAL(10,2), @rrate DECIMAL(4,2), @rfee DECIMAL(8,2), @ramt DECIMAL(8,2);
 
 DECLARE curSvc CURSOR LOCAL FAST_FORWARD FOR
-    SELECT service_id FROM dbo.service ORDER BY service_id;
+    SELECT s.service_id,IIF(l.transport_mode=N'铁路',1,0)
+    FROM dbo.service s JOIN dbo.line l ON s.line_id=l.line_id ORDER BY s.service_id;
 OPEN curSvc;
-FETCH NEXT FROM curSvc INTO @svc;
+FETCH NEXT FROM curSvc INTO @svc,@rail;
 
 WHILE @@FETCH_STATUS = 0
 BEGIN
@@ -338,6 +314,7 @@ BEGIN
 
     WHILE @kk <= 4
     BEGIN
+        SET @seat_type=IIF(@rail=1,IIF(@kk%2=1,2,4),1);
         SET @pr1 = ((@svc * 4 + @kk) % 300) + 1;
         SET @pr2 = (@pr1 % 300) + 1;
 
@@ -347,13 +324,13 @@ BEGIN
 
         EXEC dbo.sp_AddTicket
              @order_id = @ord, @service_id = @svc, @from_seq = 1, @to_seq = 3,
-             @passenger_id = @pr1, @ticket_type_id = 1, @prefer = N'无',
+             @passenger_id = @pr1, @ticket_type_id = 1, @prefer = N'无', @seat_type_id=@seat_type,
              @ticket_id = @tk1 OUTPUT, @ticket_no = @tn1 OUTPUT,
              @fare = @fr1 OUTPUT, @seat_no = @sn1 OUTPUT;
 
         EXEC dbo.sp_AddTicket
              @order_id = @ord, @service_id = @svc, @from_seq = 3, @to_seq = 6,
-             @passenger_id = @pr2, @ticket_type_id = 1, @prefer = N'无',
+             @passenger_id = @pr2, @ticket_type_id = 1, @prefer = N'无', @seat_type_id=@seat_type,
              @ticket_id = @tk2 OUTPUT, @ticket_no = @tn2 OUTPUT,
              @fare = @fr2 OUTPUT, @seat_no = @sn2 OUTPUT;
 
@@ -391,7 +368,7 @@ BEGIN
         SET @kk = @kk + 1;
     END
 
-    FETCH NEXT FROM curSvc INTO @svc;
+    FETCH NEXT FROM curSvc INTO @svc,@rail;
 END
 
 CLOSE curSvc;

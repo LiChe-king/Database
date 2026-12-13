@@ -8,7 +8,7 @@
     ('购票渠道', t.channel), ('班次', t.service_code),
     ('上车时间', t.board_at), ('到达时间', t.arrive_at),
     ('区间里程', t.distance|string+' 公里'), ('乘客', t.passenger_name),
-    ('座位', t.seat_no), ('票种', t.ticket_type),
+    ('席别 / 座位', t.seat_type ~ ' · ' ~ t.seat_no), ('票种', t.ticket_type),
     ('随行免票儿童', t.free_child_count), ('票面金额', '¥'+t.fare|string)
   ] %}
     <dt>{{label}}</dt>

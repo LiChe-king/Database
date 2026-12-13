@@ -21,7 +21,7 @@
           {% for t in trips %}
             <tr>
               <td>{{t.service_code}}</td>
-              <td>{{t.line_name}}</td>
+              <td>{{t.transport_mode}} · {{t.line_name}}</td>
               <td>{{t.depart_date}} {{t.depart_time}}</td>
               <td>{{t.status}}</td>
               <td>
@@ -58,7 +58,7 @@
         <tbody>
           {% for r in rules %}
             <tr>
-              <td>{{r.line_name}}
+              <td>{{r.transport_mode}} · {{r.line_name}}
                 <small>{{r.origin}} → {{r.destination}}</small>
               </td>
               <td>{{r.type_name}}</td>

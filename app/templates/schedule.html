@@ -17,7 +17,7 @@
               <label>原班次
                 <select name="service">
                   {% for t in trips %}
-                    <option value="{{t.service_id}}">{{t.service_code}} · {{t.line_name}} · {{t.vehicle_no}}</option>
+                    <option data-mode="{{t.transport_mode}}" value="{{t.service_id}}">{{t.service_code}} · {{t.line_name}} · {{t.vehicle_no}}</option>
                   {% endfor %}
                 </select>
               </label>
@@ -26,7 +26,7 @@
               <label>{{label}}
                 <select name="{{key}}">
                   {% for o in options if o.kind==key %}
-                    <option value="{{o.id}}">{{o.name}}</option>
+                    <option data-mode="{{o.transport_mode}}" value="{{o.id}}">{% if key=="line" %}{{o.transport_mode}} · {% endif %}{{o.name}}</option>
                   {% endfor %}
                 </select>
               </label>
@@ -43,4 +43,22 @@
       {% endif %}
     {% endfor %}
   </div>
+  <script>
+    document.querySelectorAll('form.stack').forEach(form => {
+      const route = form.querySelector('[name=line], [name=service]');
+      function filterOptions() {
+        const mode = route.selectedOptions[0]?.dataset.mode;
+        form.querySelectorAll('[name=vehicle], [name=seat]').forEach(select => {
+          for (const option of select.options) {
+            option.disabled = option.hidden = option.dataset.mode !== mode;
+          }
+          if (!select.selectedOptions.length || select.selectedOptions[0].disabled) {
+            select.selectedIndex = Array.from(select.options).findIndex(option => !option.disabled);
+          }
+        });
+      }
+      route.addEventListener('change', filterOptions);
+      filterOptions();
+    });
+  </script>
 {% endblock %}
