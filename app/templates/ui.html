@@ -1,0 +1,70 @@
+{% macro icon(name, size=20) -%}
+<svg class="ico" width="{{size}}" height="{{size}}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-{{name}}"/></svg>
+{%- endmacro %}
+
+{% macro symbols() %}
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="i-train" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="16" rx="4"/><path d="M5 6h14M5 12h14M12 7v5M8 15h1m6 0h1M9 18l-4 4m10-4 4 4M7 20h10"/></symbol>
+ <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="16" rx="3"/><path d="M4 7h16M4 13h16M7 16h2m6 0h2M6 19v2h2v-2m8 0v2h2v-2M1.5 8v4m21-4v4"/></symbol>
+ <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+ <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2Z"/></symbol>
+ <symbol id="i-staff" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M12 2v5m2 5h4m-4 4h3m-12 1a4 3 0 0 1 7 0"/><circle cx="8.5" cy="11" r="1.8"/></symbol>
+ <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 14h2m4 0h2m-8 3h2"/></symbol>
+ <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></symbol>
+ <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M2 13h20l-5-5"/></symbol>
+ <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+ <symbol id="i-ticket" viewBox="0 0 24 24"><path d="M2 6a1 1 0 0 1 1-1h18a1 1 0 0 1 1 1v4a2 2 0 0 0 0 4v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-4a2 2 0 0 0 0-4Z"/><path d="M15 5v2m0 4v2m0 4v2M6 10h5m-5 4h3"/></symbol>
+ <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M12 6v6l4 2"/></symbol>
+ <symbol id="i-orders" viewBox="0 0 24 24"><path d="M8 4H5a1 1 0 0 0-1 1v16h16V5a1 1 0 0 0-1-1h-3M8 10h8m-8 4h8m-8 4h4"/><rect x="8" y="2" width="8" height="4" rx="1"/></symbol>
+ <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM6 6h1v1H6zM17 6h1v1h-1zM6 17h1v1H6zM14 14v3h3v4m4 0v-4m-4-3h4m-7 7h.1"/></symbol>
+ <symbol id="i-change" viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6m6 4a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></symbol>
+ <symbol id="i-help" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 0-17 4l-1.5 5.5L8 20a9 9 0 0 0 13-8Z"/><path d="M9 9a3 3 0 1 1 4 3q-1 .5-1 2m0 3h.1"/></symbol>
+ <symbol id="i-bell" viewBox="0 0 24 24"><path d="m3 17 2-3v-4a7 7 0 0 1 14 0v4l2 3H3ZM10 20q2 3 4 0M12 2v1"/></symbol>
+ <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+ <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></symbol>
+</svg>
+{% endmacro %}
+
+{% macro steps(current) %}
+<ol class="steps" aria-label="购票进度">
+  {% for label in ['选择车次','确认订单','支付票款','电子客票'] %}
+    <li class="{{'done' if loop.index<current else 'here' if loop.index==current}}" {% if loop.index==current %}aria-current="step"{% endif %}>
+      <b>{{icon('check',15) if loop.index<current else loop.index}}</b>{{label}}
+    </li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+
+{% macro status(value) -%}
+<span class="status {{'good' if value in ['已售','已支付','已检票','待发车'] else 'pending' if value in ['已锁定','待支付'] else 'off'}}">{{value}}</span>
+{%- endmacro %}
+
+{% macro modes(endpoint,mode) %}
+<div class="switch">
+  {% for m in ['铁路','公路'] %}
+    <a href="{{url_for(endpoint,mode=m)}}" {% if m==mode %}aria-current="page"{% endif %}>{{icon('train' if m=='铁路' else 'bus')}}{{m}}{{'列车' if m=='铁路' else '客车'}}</a>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro query(mode,names,destinations,origin,dest,day,compact=false) %}
+{% if destinations %}
+  <form class="route-search {{'compact' if compact}}" method="get" action="{{url_for(search_endpoint)}}">
+    <input type="hidden" name="mode" value="{{mode}}">
+    {% for key,label,id,choices in [('origin','出发地',origin,destinations),('dest','到达地',dest,destinations[origin])] %}
+      <label>{{label}}
+        <span class="control">{{icon('pin',18)}}
+          <select name="{{key}}" required>
+            {% for n in choices %}<option value="{{n}}" {% if n==id %}selected{% endif %}>{{names[n]}}</option>{% endfor %}
+          </select>
+        </span>
+      </label>
+    {% endfor %}
+    <label>乘车日期<span class="control">{{icon('calendar',18)}}<input type="date" name="day" min="{{today}}" value="{{day}}" required></span></label>
+    <button class="orange">{{icon('search',19)}}查询车票</button>
+    <script type="application/json">{{dict(names=names,routes=destinations)|tojson}}</script>
+  </form>
+{% else %}
+  <p class="empty">暂无可售的{{mode}}班次，请稍后查询。</p>
+{% endif %}
+{% endmacro %}

@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>出行指南</h1>
+<div class="columns">
+  <nav class="side">
+    {% for k,v in [('schedule','车次查询'),('pay','购票支付'),('change','退票改签'),('faq','常见问题')] %}
+      <a href="#{{k}}">{{v}}{{icon('next',15)}}</a>
+    {% endfor %}
+  </nav>
+  <div class="guide">
+    <section id="schedule">
+      <h2>{{icon('clock')}}车次查询</h2>
+      <h3>如何查询中途站的上车时间？</h3>
+      <p>在<a href="{{url_for('timetable')}}">车站时刻表</a>选择交通方式、上车站和乘车日期，查看“本站出发”一栏。即使车辆已经从始发站开出，只要尚未到达你的上车站，仍可查询余票。</p>
+      <p>公路与铁路分开排班。切换交通方式后，请重新确认车站。班次号开头的日期为始发日，跨日行程请按上车日搜索。</p>
+    </section>
+    <section id="pay">
+      <h2>{{icon('ticket')}}购票支付</h2>
+      <h3>购票后需要在多长时间内支付？</h3>
+      <p>提交订单后请在 15 分钟内、且在本站上车时间之前完成模拟支付。订单页会显示具体截止时间。超时后座位将释放，需要重新查询。</p>
+      <p>登录后可从<a href="{{orders_url}}">我的订单</a>继续支付或查看电子客票。检票时出示车票二维码或票号。</p>
+    </section>
+    <section id="change">
+      <h2>{{icon('change')}}退票及改签办理须知</h2>
+      <p>请在本站上车时间前，持已付款、未检票的票号前往售票窗口办理。距上车至少两小时收取票面金额的 10%，不足两小时收取 20%。</p>
+      <p>每张票可改签到同线路的另一班次一次，可选择目标班次的其他席别。差价模拟多退少补，改签后的新票仍可按规定退票。</p>
+    </section>
+    <section id="faq">
+      <h2>{{icon('help')}}常见问题</h2>
+      <details open><summary>为什么相邻两段都有余票，全程却买不到？</summary><p>两段空着的可能是不同座位。全程购票需要同一席位在整个乘车区间都空闲。</p></details>
+      <details><summary>可以携带免票儿童吗？</summary><p>本系统每张成人票可登记一名不单独占座的免票儿童。需要独立座位时请购买儿童票。</p></details>
+      <details><summary>团体票怎么办理？</summary><p>由售票窗口录入至少两名已登记乘客的证件号，选择同一班次、区间和席别，统一下单支付。</p></details>
+    </section>
+  </div>
+</div>
+{% endblock %}

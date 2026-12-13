@@ -1,48 +1,45 @@
 {% extends 'base.html' %}
 {% block content %}
-  <h1>订单与车票</h1>
+<h1>{{'订单管理' if staff else '个人中心'}}</h1>
+<div class="columns">
+  <nav class="side">
+    <b>{{icon('user',18)}}{{session.name}}</b>
+    {% for key,label in [('all','全部订单'),('pending','待支付'),('valid','电子客票'),('closed','退改与取消')] %}
+      <a href="{{url_for('history',state=key)}}" {% if request.args.get('state','all')==key %}aria-current="page"{% endif %}>{{label}}{{icon('next',15)}}</a>
+    {% endfor %}
+  </nav>
   <section>
+    <div class="result-head">
+      <h2>{{'窗口订单' if staff else '我的订单'}}</h2>
+      <input type="search" placeholder="输入订单号、票号或车站" aria-label="筛选订单" data-filter="orders">
+    </div>
     <div class="scroll">
-      <table>
-        <tr>
-          <th>订单 / 车票</th>
-          <th>班次与区间</th>
-          <th>票价</th>
-          <th>状态</th>
-          <th></th>
-        </tr>
-        {% for t in tickets %}
-          <tr>
-            <td>{{t.order_no}}
-              <small>{{t.ticket_no}}</small>
-              {% if t.original_no %}
-                <small>原票 {{t.original_no}}</small>
-              {% endif %}
-              {% if t.replacement_no %}
-                <small>新票 {{t.replacement_no}}</small>
-              {% endif %}
-            </td>
-            <td>{{t.service_code}} · {{t.seat_type}} {{t.seat_no}}
-              <small>{{t.from_station}} → {{t.to_station}}</small>
-              <small>{{t.board_at}} 上车 · {{t.arrive_at}} 到达</small>
-            </td>
-            <td>{{t.fare}}</td>
-            <td>{{t.status}}
-              <small>订单{{t.pay_status}}</small>
-            </td>
-            <td>
-              {% set pending = t.pay_status == '待支付' %}
-              <a href="{{url_for('order' if pending else 'eticket', ticket=t.ticket_no)}}">
-                {{'继续支付' if pending else '查看客票'}}
-              </a>
-            </td>
-          </tr>
-        {% else %}
-          <tr>
-            <td colspan="5">暂无订单。</td>
-          </tr>
-        {% endfor %}
+      <table id="orders">
+        <thead><tr><th>订单号 / 票号</th><th>班次及行程</th><th>席别 / 票价</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for t in tickets %}
+            {% set pending=t.pay_status=='待支付' %}
+            {% set group='pending' if pending else 'valid' if t.status in ['已售','已检票'] else 'closed' %}
+            {% if request.args.get('state','all') in ['all',group] %}
+              <tr>
+                <td>{{t.order_no}}<small>{{t.ticket_no}}</small>
+                  {% if t.original_no %}<small>原票 {{t.original_no}}</small>{% endif %}
+                  {% if t.replacement_no %}<small>新票 {{t.replacement_no}}</small>{% endif %}
+                </td>
+                <td><b>{{t.from_station}} → {{t.to_station}}</b><small>{{t.service_code}}</small>
+                  <small>{{t.board_at.strftime('%Y-%m-%d %H:%M')}} 上车</small>
+                  <small>{{t.arrive_at.strftime('%Y-%m-%d %H:%M')}} 到达</small>
+                </td>
+                <td>{{t.seat_type}} · {{t.seat_no}}<small>¥{{t.fare}}</small></td>
+                <td>{{status(t.status)}}<small>订单{{t.pay_status}}</small></td>
+                <td><a class="{{'action orange' if pending}}" href="{{url_for('order' if pending else 'eticket',ticket=t.ticket_no)}}">{{'继续支付' if pending else '查看客票'}}</a></td>
+              </tr>
+            {% endif %}
+          {% endfor %}
+        </tbody>
       </table>
     </div>
+    <p class="empty" data-empty="orders">没有符合条件的车票。<a href="{{url_for('booking')}}">查询购票</a></p>
   </section>
+</div>
 {% endblock %}

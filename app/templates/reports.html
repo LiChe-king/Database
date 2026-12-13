@@ -1,7 +1,12 @@
 {% extends 'base.html' %}
 {% block content %}
   <h1>经营报表</h1>
-  <p>日结按资金发生日汇总，改签只计补退差额，退票扣除实退金额。线路净营收包含有效票款和留存的退票手续费。上座率取各区段中最高的已售座位占比，包含已检票，排除待支付锁座。</p>
+  <div class="stats">
+    {% for label,value in [('累计净收款（元）',cash),('统计班次',charts[1]['labels']|length),('累计退票（张）',charts[2]['values']|map('int')|sum),('统计线路',charts[3]['labels']|length)] %}
+      <div>{{label}}<strong>{{value}}</strong></div>
+    {% endfor %}
+  </div>
+  <p class="hint">日结按资金发生日汇总，改签只计补退差额，退票扣除实退金额。线路净营收包含有效票款和留存的退票手续费。上座率取各区段中最高的已售座位占比，包含已检票，排除待支付锁座。</p>
   <div class="grid">
     {% for chart in charts %}
       <section>
@@ -24,7 +29,7 @@
           datasets: [{
             label: chart.unit,
             data: chart.values,
-            backgroundColor: "#087f77",
+            backgroundColor: ["#2876d8","#1baea3","#fb9134","#5079c3"][index],
             borderRadius: 3
           }]
         },

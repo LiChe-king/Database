@@ -5,7 +5,7 @@
   <section>
     <form class="fields">
       <label>查询车票
-        <input name="q" value="{{key}}" placeholder="订单号、票号、乘客姓名或线路">
+        <input type="search" name="q" value="{{key}}" placeholder="订单号、票号、乘客姓名或线路">
       </label>
       <button>查询</button>
     </form>
@@ -49,28 +49,28 @@
               </td>
               <td>{{t.seat_type}} · {{t.seat_no}}</td>
               <td>{{t.fare}}</td>
-              <td>{{t.status}}</td>
+              <td>{{status(t.status)}}</td>
               <td>
                 {% if t.status=='已售' and t.before_boarding %}
                   <details>
                     <summary>退票 / 改签</summary>
-                    <form method="post" class="fields" action="{{url_for('refund',ticket=t.ticket_id)}}">
+                    <form method="post" class="fields" data-confirm="确认退回此票？" action="{{url_for('refund',ticket=t.ticket_id)}}">
                       <input type="hidden" name="q" value="{{t.ticket_no}}">
                       <label>退票原因
                         <input name="reason" maxlength="100" value="旅客退票" required>
                       </label>
-                      <button>仅退此票</button>
+                      <button class="danger">仅退此票</button>
                     </form>
                     {% if t.order_type=='团体' %}
                       <details>
                         <summary>团体整单退票</summary>
                         <p>将退回订单 {{t.order_no}} 的全部车票。若有成员已退票、改签、检票或已过乘车时间，整单不予办理。</p>
-                        <form method="post" class="fields" action="{{url_for('refund_group',order_id=t.order_id)}}">
+                        <form method="post" class="fields" data-confirm="确认退回本订单内所有车票？" action="{{url_for('refund_group',order_id=t.order_id)}}">
                           <input type="hidden" name="q" value="{{t.order_no}}">
                           <label>整单退票原因
                             <input name="reason" maxlength="100" value="团体整单退票" required>
                           </label>
-                          <button>确认整单退票</button>
+                          <button class="danger">确认整单退票</button>
                         </form>
                       </details>
                     {% endif %}
@@ -79,7 +79,7 @@
                     {% else %}
                       {% set choices = by_line.get((t.line_id,t.from_seq,t.to_seq,t.ticket_type_id), []) | rejectattr('service_id', 'equalto', t.service_id) | list %}
                       {% if choices %}
-                        <form method="post" class="fields" action="{{url_for('change',ticket=t.ticket_id)}}">
+                        <form method="post" class="fields" data-confirm="确认改签至以下班次和席别？" action="{{url_for('change',ticket=t.ticket_id)}}">
                           <label>同线路班次与席别
                             <select name="target" required>
                               {% for s in choices %}

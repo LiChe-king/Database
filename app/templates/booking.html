@@ -31,95 +31,102 @@
         <select name="children"><option value="0">无</option><option value="1">1 名（限成人票）</option></select>
       </label>
     {% endif %}
-    <button>{{'团体下单' if group else '下单占座'}} · {{t.seat_type}}</button>
+    <button class="orange">{{'团体下单' if group else '下单占座'}} · {{t.seat_type}}</button>
   </form>
 {% endmacro %}
 {% block content %}
-  <h1>{{'窗口售票' if session.role=='CLERK' else '班次查询与购票'}}</h1>
-  <section class="search-panel">
-    <nav class="modes" aria-label="运输方式">
-      {% for m in ['公路','铁路'] %}
-        <a href="{{url_for('booking',mode=m)}}" {% if m==mode %}aria-current="page"{% endif %}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-            <rect x="5" y="3" width="14" height="15" rx="3"/>
-            <path d="M5 11h14M8 14.5h1m6 0h1"/>
-            {% if m=='铁路' %}<path d="M12 3v8M9 18l-3 4m9-4 3 4M8 20h8"/>{% else %}<path d="M7 18v3m10-3v3M2 7v4m20-4v4M5 6h14"/>{% endif %}
-          </svg>
-          {{m}}{{'客车' if m=='公路' else '列车'}}
+  <h1>{{'窗口售票' if role=='CLERK' else '车票预订'}}</h1>
+  {% if not staff %}{{steps(1)}}{% endif %}
+  <section class="searchbox">
+    {{modes(page,mode)}}
+    {{query(mode,names,destinations,origin,dest,day,true)}}
+  </section>
+  {% if destinations %}
+    <nav class="dates" aria-label="选择乘车日">
+      {% for d in days %}
+        <a href="{{url_for(page,mode=mode,origin=origin,dest=dest,day=d)}}" {% if day==d %}aria-current="date"{% endif %}>
+          {{d.strftime('%m-%d')}} <span>{{'今天' if d==today else '周'+week[d.weekday()]}}</span>
         </a>
       {% endfor %}
     </nav>
-    {% if destinations %}
-      <form class="fields route-search" method="get">
-        <input type="hidden" name="mode" value="{{mode}}">
-        <label>出发站
-          <select name="origin" id="origin">
-            {% for id in destinations %}<option value="{{id}}" {% if id==origin %}selected{% endif %}>{{names[id]}}</option>{% endfor %}
-          </select>
-        </label>
-        <label>到达站
-          <select name="dest" id="dest">
-            {% for id in destinations[origin] %}<option value="{{id}}" {% if id==dest %}selected{% endif %}>{{names[id]}}</option>{% endfor %}
-          </select>
-        </label>
-        <label>乘车日期
-          <input type="date" name="day" min="{{today}}" value="{{day}}" required>
-        </label>
-        <button>查询班次</button>
-      </form>
-      <script>
-        const from = document.getElementById('origin'), to = document.getElementById('dest');
-        const routes = {{destinations|tojson}}, names = {{names|tojson}};
-        from.addEventListener('change', () => {
-          const last = Number(to.value);
-          to.replaceChildren(...routes[from.value].map(id => new Option(names[id], id, false, id === last)));
-        });
-      </script>
-    {% else %}
-      <p class="mb-0">暂无可售的{{mode}}班次，请联系调度员安排班次。</p>
-    {% endif %}
-  </section>
-  {% if destinations %}
-    <h2 class="results-title">{{names[origin]}} → {{names[dest]}}
-      <small>{{day.strftime('%m 月 %d 日')}} · 共 {{trips|length}} 班</small>
-    </h2>
-    {% for classes in trips %}
-      {% set t = classes[0] %}
-      <section class="journey">
-        <div class="trip">
-          <div class="times">
-            <b>{{t.board_at.strftime('%H:%M')}}<small>上车</small></b>
-            <div class="distance">{{'%g'|format(t.distance)}} 公里</div>
-            <b>{{t.arrive_at.strftime('%H:%M')}}<small>{% if t.board_at.date()!=t.arrive_at.date() %}{{t.arrive_at.strftime('%m-%d')}} {% endif %}到达</small></b>
-          </div>
-          <div class="route-label"><span>{{t.line_code}}</span> {{t.line_name}}
-            <small>班次号 {{t.service_code}}</small>
-          </div>
-        </div>
-        {% for c in classes %}
-          <details class="fare-row">
-            <summary {% if not c.remaining %}aria-disabled="true" inert{% endif %}>
-              <b>{{c.seat_type}}</b>
-              <span>余 {{c.remaining}} / {{c.total_seats}} 张</span>
-              <span>成人 <strong>¥{{c.adult_fare}}</strong></span>
-              <span class="choose">{{'预订' if c.remaining else '售罄'}}</span>
-            </summary>
-            {% if c.remaining %}
-              {{purchase(c)}}
-              {% if session.role=='CLERK' %}
-                <details>
-                  <summary>办理团体票 · {{c.seat_type}}</summary>
-                  {{purchase(c, true)}}
-                </details>
-              {% endif %}
-            {% endif %}
-          </details>
+    <div class="result-head"><h2>{{names[origin]}} {{icon('arrow',27)}} {{names[dest]}}</h2>
+      <span>{{day.strftime('%m月%d日')}}　共 {{trips|length}} 班</span>
+      {% if trips|length %}
+        <label class="check"><input type="checkbox" id="only-available"> 仅看有票</label>
+      {% endif %}
+    </div>
+    {% if trips|length %}
+    <div class="scroll results">
+      <table>
+        <thead><tr>
+          <th>车次</th><th>出发站<br>到达站</th><th>出发时间<br>到达时间</th><th>历时</th>
+          {% for seat in seat_types.values() %}<th>{{seat}}</th>{% endfor %}<th>操作</th>
+        </tr></thead>
+        {% for classes in trips %}
+          {% set t=classes[0] %}
+          {% set available=classes|selectattr('remaining')|list %}
+          {% set duration=((t.arrive_at-t.board_at).total_seconds()/60)|int %}
+          <tbody {% if not available %}class="sold"{% endif %}>
+            <tr>
+              <td class="service-no"><strong>{{t.line_code}}</strong><small>{{mode}}{{'客车' if mode=='公路' else '列车'}}</small></td>
+              <td class="stations"><span>{{names[origin]}}</span><span>{{names[dest]}}</span></td>
+              <td class="times"><b>{{t.board_at.strftime('%H:%M')}}</b><span>{{t.arrive_at.strftime('%H:%M')}}{% if t.arrive_at.date()!=day %} (+{{(t.arrive_at.date()-day).days}}天){% endif %}</span></td>
+              <td class="duration">{{'%02d:%02d'|format(duration//60,duration%60)}}<small>{{'%g'|format(t.distance)}} 公里</small></td>
+              {% for id,seat in seat_types.items() %}
+                {% set c=classes|selectattr('seat_type_id','equalto',id)|first %}
+                <td class="class-cell">
+                  <span class="mobile-label">{{seat}}</span>
+                  {% if c %}
+                    <b class="{{'plenty' if c.remaining>5 else 'few' if c.remaining else 'none'}}">{{'余 '+(c.remaining|string)+' 张' if c.remaining else '售罄'}}</b>
+                    <small>¥{{c.adult_fare}}</small>
+                  {% else %}—{% endif %}
+                </td>
+              {% endfor %}
+              <td class="reserve">
+                {% if available %}
+                  <button class="orange" data-open="trip-{{t.service_id}}">预订</button>
+                {% else %}<button disabled>售罄</button>{% endif %}
+              </td>
+            </tr>
+          </tbody>
         {% endfor %}
-      </section>
-    {% else %}
-      <p class="notice">所选日期暂无班次。
-        <a href="{{url_for('booking',mode=mode,origin=origin,dest=dest)}}">查看最近班次（{{first_day}}）</a>
-      </p>
+      </table>
+    </div>
+    <p class="empty" id="no-available" hidden>当前班次已售罄，试试其他日期。</p>
+    <p class="hint">{{icon('bell',16)}}表中为成人票价。余票随订单变动，以提交时的分配结果为准。</p>
+    {% for classes in trips %}
+      {% set t=classes[0] %}
+      {% set available=classes|selectattr('remaining')|list %}
+      {% if available %}
+        <dialog class="booking-dialog" id="trip-{{t.service_id}}" aria-label="选择席别" {% if selected_trip==t.service_id %}data-auto{% endif %}>
+          <div class="dialog-head"><h2>{{icon('ticket')}}选择席别 · 成人票价</h2><button aria-label="关闭" data-close>×</button></div>
+          <div class="trip-title"><b>{{names[origin]}} → {{names[dest]}}</b>
+            <small>{{t.service_code}}　{{day}}　{{t.board_at.strftime('%H:%M')}} 上车</small>
+          </div>
+          <div class="switch">
+            {% set active=selected_seat if selected_trip==t.service_id else available[0].seat_type_id %}
+            {% for c in available %}
+              <button type="button" data-mode="{{c.seat_type_id}}" aria-pressed="{{'true' if active==c.seat_type_id else 'false'}}">{{c.seat_type}}　¥{{c.adult_fare}}</button>
+            {% endfor %}
+          </div>
+          {% for c in available %}
+            <div data-route="{{c.seat_type_id}}" {% if active!=c.seat_type_id %}hidden{% endif %}>
+              {% if role in ['CLERK','PASSENGER'] %}
+                {{purchase(c)}}
+                {% if role=='CLERK' %}
+                  <details><summary>办理团体票 · {{c.seat_type}}</summary>{{purchase(c,true)}}</details>
+                {% endif %}
+              {% else %}
+                <p>登录后可选择票种及座位偏好。</p>
+                <a class="action orange" href="{{url_for('login',signin='passenger',next='booking',mode=mode,origin=origin,dest=dest,day=day,trip=c.service_id,seat=c.seat_type_id)}}">登录并继续预订</a>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </dialog>
+      {% endif %}
     {% endfor %}
+    {% else %}
+      <section class="empty">所选日期暂无班次。<a href="{{url_for(page,mode=mode,origin=origin,dest=dest)}}">查看最近班次（{{first_day}}）</a></section>
+    {% endif %}
   {% endif %}
 {% endblock %}

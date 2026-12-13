@@ -1,26 +1,19 @@
 {% extends 'base.html' %}
 {% block content %}
-  <h1>订单支付</h1>
-  <section class="paper">
-    <h2>应付 ¥{{t.total_amount}}</h2>
-    <p>订单 {{t.order_no}} · {{t.pay_status}}</p>
-    {% if t.pay_status=='待支付' %}
-      <form method="post" class="fields">
-        {% if session.role=='CLERK' %}
-          <label>支付方式
-            <select name="method">
-              {% for method in methods %}
-                <option>{{method}}</option>
-              {% endfor %}
-            </select>
-          </label>
-        {% else %}
-          <span>模拟支付</span>
-        {% endif %}
-        <button>确认支付</button>
-      </form>
-    {% else %}
-      <a href="{{url_for('eticket',ticket=t.ticket_no)}}">查看车票</a>
-    {% endif %}
-  </section>
+<h1>订单支付</h1>
+{{steps(3)}}
+<section class="paper">
+  <div class="balance"><span>订单号 {{t.order_no}}　{{status(t.pay_status)}}</span><strong>应付 ¥{{t.total_amount}}</strong></div>
+  <p>{{t.from_station}} → {{t.to_station}}　{{t.board_at}} 上车　{{t.seat_type}}</p>
+  {% if t.pay_status=='待支付' %}
+    <p class="notice">请在 {{t.expire_at}} 前完成支付。模拟交易不会实际扣款。</p>
+    <form method="post" class="fields">
+      {% if role=='CLERK' %}
+        <label>支付方式<select name="method">{% for method in methods %}<option>{{method}}</option>{% endfor %}</select></label>
+      {% else %}<span>{{icon('lock',17)}} 模拟支付</span>{% endif %}
+      <a href="{{url_for('order',ticket=t.ticket_no)}}">返回订单</a>
+      <button class="orange">确认支付</button>
+    </form>
+  {% else %}<a href="{{url_for('eticket',ticket=t.ticket_no)}}">查看车票</a>{% endif %}
+</section>
 {% endblock %}

@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>车站时刻表</h1>
+<section class="searchbox">
+  {{modes(page,mode)}}
+  {% if origin %}
+  <form class="fields compact">
+    <input type="hidden" name="mode" value="{{mode}}">
+    <label>上车站<select name="origin">
+      {% for id in routes.destinations %}<option value="{{id}}" {% if id==origin %}selected{% endif %}>{{routes.names[id]}}</option>{% endfor %}
+    </select></label>
+    <label>乘车日期<input type="date" required min="{{today}}" name="day" value="{{day}}"></label>
+    <button class="orange">{{icon('search',18)}}查询时刻</button>
+  </form>
+  {% endif %}
+</section>
+<h2>{{routes.names.get(origin,mode)}} · {{day}} <small>本站尚未出发 {{rows|length}} 班</small></h2>
+<div class="scroll">
+  <table>
+    <thead><tr><th>车次</th><th>始发站</th><th>本站出发</th><th>终到站</th><th>终到时间</th><th>操作</th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+        <tr><td><b>{{r.line_code}}</b></td><td>{{r.start_station}}</td><td><strong>{{r.stop_at.strftime('%H:%M')}}</strong></td>
+          <td>{{r.end_station}}</td><td>{{r.arrive_at.strftime('%m-%d %H:%M')}}</td>
+          <td><a href="{{url_for(search_endpoint,mode=mode,origin=origin,dest=r.dest,day=day)}}">查到终点的余票</a></td>
+        </tr>
+      {% else %}<tr><td class="empty" colspan="6">该日暂无可乘班次，请更换日期或车站。</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

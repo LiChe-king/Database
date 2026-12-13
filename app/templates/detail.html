@@ -1,26 +1,18 @@
-<div class="trip">
-  <b>{{t.from_station}} → {{t.to_station}}</b>
-  <span>{{t.status}}</span>
+<div class="pass">
+  <div class="pass-head"><b>{{icon('ticket',22)}}桂行客运</b>{{t.service_code}} {{status(t.status)}}</div>
+  <div class="itinerary">
+    <div><strong>{{t.from_station}}</strong><b>{{t.board_at.strftime('%H:%M')}}</b><small>{{t.board_at.strftime('%Y-%m-%d')}} 上车</small></div>
+    <div class="track">{{'%g'|format(t.distance)}} 公里{{icon('arrow',42)}}</div>
+    <div><strong>{{t.to_station}}</strong><b>{{t.arrive_at.strftime('%H:%M')}}</b><small>{{t.arrive_at.strftime('%Y-%m-%d')}} 到达</small></div>
+  </div>
+  <dl>
+    {% for label,value in [('乘车人',t.passenger_name),('席别与座位',t.seat_type ~ ' · ' ~ t.seat_no),('票种',t.ticket_type),('票价','¥' ~ t.fare),
+        ('购票渠道',t.channel),('随行免票儿童',t.free_child_count ~ ' 名'),('订单号',t.order_no),('订单状态',t.pay_status)] %}
+      <div><dt>{{label}}</dt><dd>{{value}}</dd></div>
+    {% endfor %}
+    {% if t.original_no or t.replacement_no %}
+      <div><dt>{{'原票' if t.original_no else '改签新票'}}</dt><dd><a href="{{url_for('eticket',ticket=t.original_no or t.replacement_no)}}">{{t.original_no or t.replacement_no}}</a></dd></div>
+      <div><dt>改签结算</dt><dd>{{'补收' if t.change_difference>0 else '退回' if t.change_difference<0 else '同价'}} ¥{{t.change_difference|abs}}</dd></div>
+    {% endif %}
+  </dl>
 </div>
-<dl>
-  {% for label,value in [
-    ('订单号', t.order_no), ('订单状态', t.pay_status),
-    ('购票渠道', t.channel), ('班次', t.service_code),
-    ('上车时间', t.board_at), ('到达时间', t.arrive_at),
-    ('区间里程', t.distance|string+' 公里'), ('乘客', t.passenger_name),
-    ('席别 / 座位', t.seat_type ~ ' · ' ~ t.seat_no), ('票种', t.ticket_type),
-    ('随行免票儿童', t.free_child_count), ('票面金额', '¥'+t.fare|string)
-  ] %}
-    <dt>{{label}}</dt>
-    <dd>{{value}}</dd>
-  {% endfor %}
-  {% if t.original_no or t.replacement_no %}
-    {% set other = t.original_no or t.replacement_no %}
-    <dt>{{'原票' if t.original_no else '改签新票'}}</dt>
-    <dd>
-      <a href="{{url_for('eticket',ticket=other)}}">{{other}}</a>
-    </dd>
-    <dt>改签结算</dt>
-    <dd>{{'补收' if t.change_difference > 0 else '退回' if t.change_difference < 0 else '同价'}} ¥{{t.change_difference|abs}}</dd>
-  {% endif %}
-</dl>

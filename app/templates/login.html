@@ -1,31 +1,70 @@
 {% extends 'base.html' %}
 {% block content %}
-  <h1>登录车站售票系统</h1>
-  <div class="grid">
-    <section>
-      <h2>乘客购票</h2>
-      <form method="post" class="stack">
-        <input type="hidden" name="kind" value="passenger">
-        <label>身份证号
-          <input name="card" required minlength="18" maxlength="18">
-        </label>
-        <label>预留手机号
-          <input name="phone" type="tel" required>
-        </label>
-        <button>进入购票</button>
-      </form>
-    </section>
-    <section>
-      <h2>工作人员登录</h2>
-      <form method="post" class="stack">
-        <label>工作账号
-          <input name="login" autocomplete="username" required>
-        </label>
-        <label>密码
-          <input name="password" type="password" autocomplete="current-password" required>
-        </label>
-        <button>登录工作台</button>
-      </form>
-    </section>
+<div class="landscape">
+  <div class="wrap">
+    <div class="finder">
+      <div class="switch" aria-label="交通方式">
+        {% for m in routes %}
+          <button type="button" data-mode="{{m}}" aria-pressed="{{'true' if mode==m else 'false'}}">{{icon('train' if m=='铁路' else 'bus',22)}}{{'铁路购票' if m=='铁路' else '公路购票'}}</button>
+        {% endfor %}
+      </div>
+      {% for m,r in routes.items() %}
+        <div data-route="{{m}}" {% if mode!=m %}hidden{% endif %}>{{query(m,r.names,r.destinations,r.origin,r.dest,r.day)}}</div>
+      {% endfor %}
+    </div>
+    <div class="motto"><h1>畅行八桂<span>广西</span></h1><p>山水相伴　一路通达</p></div>
   </div>
+</div>
+<div class="quick"><div class="wrap">
+  {% for symbol,text,href in [
+     ('ticket','余票查询',url_for(search_endpoint,mode=mode)),('clock','车站时刻表',url_for('timetable')),
+     ('orders','我的订单',orders_url),('qr','电子客票',url_for('history',state='valid') if role else url_for('login',signin='passenger',next='history',state='valid')),
+     ('change','退改说明',url_for('guide',_anchor='change')),('help','常见问题',url_for('guide',_anchor='faq'))] %}
+    <a href="{{href}}">{{icon(symbol,34)}}{{text}}</a>
+  {% endfor %}
+</div></div>
+<div class="wrap boards">
+  <section>
+    <h2>{{icon('train',21)}}推荐线路<a href="{{url_for(search_endpoint,mode=mode)}}">更多车次 {{icon('next',14)}}</a></h2>
+    <div class="routes">
+      {% for m,r in routes.items() %}
+        <div>{% for a,b in r.featured %}
+          <a href="{{url_for(search_endpoint,mode=m,origin=a,dest=b)}}"><span class="tag {{'road' if m=='公路'}}">{{m}}</span>
+          <span>{{r.names[a]}}</span>{{icon('arrow',23)}}<span>{{r.names[b]}}</span></a>
+        {% else %}<p class="empty">暂无{{m}}班次</p>{% endfor %}</div>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="tips">
+    <h2>{{icon('bell',21)}}出行提示<a href="{{url_for('guide')}}">查看全部 {{icon('next',14)}}</a></h2>
+    {% for label,id in [('如何查询中途站的上车时间？','schedule'),('购票后需要在多长时间内支付？','pay'),('退票及改签办理须知','change')] %}
+      <a href="{{url_for('guide',_anchor=id)}}">{{label}}{{icon('next',15)}}</a>
+    {% endfor %}
+  </section>
+</div>
+{% if not role and signin %}
+<dialog id="signin" aria-labelledby="signin-title">
+  <div class="dialog-head"><h2 id="signin-title">{{icon('user')}}登录桂行客运</h2><button data-close aria-label="关闭">×</button></div>
+  <div class="switch">
+    {% for key,label in [('passenger','乘客登录'),('staff','工作人员登录')] %}
+      <button type="button" data-mode="{{key}}" aria-pressed="{{'true' if (signin=='staff')==(key=='staff') else 'false'}}">{{label}}</button>
+    {% endfor %}
+  </div>
+  {% for msg in get_flashed_messages() %}<p class="notice" role="alert">{{msg}}</p>{% endfor %}
+  {% for kind in ['passenger','staff'] %}
+    <form method="post" class="stack" data-route="{{kind}}" {% if (signin=='staff')!=(kind=='staff') %}hidden{% endif %}>
+      <input type="hidden" name="kind" value="{{kind}}">
+      {% if kind=='passenger' %}
+        <label>身份证号<input name="card" placeholder="请输入 18 位证件号" required minlength="18" maxlength="18" autocomplete="off"></label>
+        <label>预留手机号<input name="phone" type="tel" placeholder="请输入预留手机号" required></label>
+        <small>请使用演示账号，勿输入真实证件信息。</small>
+      {% else %}
+        <label>工作账号<input name="login" placeholder="请输入工作账号" autocomplete="username" required></label>
+        <label>密码<input name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required></label>
+      {% endif %}
+      <button class="orange">{{'乘客登录' if kind=='passenger' else '登录工作台'}}</button>
+    </form>
+  {% endfor %}
+</dialog>
+{% endif %}
 {% endblock %}

@@ -6,7 +6,7 @@ import re
 import tokenize
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ("db/*.sql", "app/*.py", "app/templates/*.html", "app/static/station.css")
+SOURCES = ("db/*.sql", "app/*.py", "app/templates/*.html", "app/static/station.css", "app/static/station.js")
 
 
 def python_lines(source):

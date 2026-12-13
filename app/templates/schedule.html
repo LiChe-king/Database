@@ -37,7 +37,7 @@
             <label>发车时间
               <input type="time" name="clock" required>
             </label>
-            <button>保存班次</button>
+            <button>{{'创建班次' if mode=='create' else '保存调整'}}</button>
           </form>
         </section>
       {% endif %}

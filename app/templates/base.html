@@ -1,56 +1,68 @@
+{% from 'ui.html' import icon,symbols,status,steps,modes,query with context %}
+{% set role=session.get('role') %}
+{% set staff=role and role!='PASSENGER' %}
+{% set page=request.endpoint %}
+{% set orders_url=url_for('history') if role else url_for('login',signin='passenger',next='history') %}
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>
-      {% block title %}
-        车站售票管理系统
-      {% endblock %}
-    </title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='station.css') }}">
-  </head>
-  <body>
-    <header>
-      <div class="bar">
-        <strong>车站售票管理系统</strong>
-        <nav>
-          {% if session.role in ['CLERK','PASSENGER'] %}
-            <a href="{{url_for('booking')}}">查询购票</a>
-            <a href="{{url_for('history')}}">订单</a>
-          {% endif %}
-          {% if session.role == 'CLERK' %}
-            <a href="{{url_for('service')}}">售后服务</a>
-          {% endif %}
-          {% if session.role in ['CLERK','GATE'] %}
-            <a href="{{url_for('checkin')}}">检票</a>
-            <a href="{{url_for('boarding')}}">检票人数</a>
-          {% endif %}
-          {% if session.role == 'DISPATCHER' %}
-            <a href="{{url_for('dispatch')}}">班次调度</a>
-            <a href="{{url_for('schedule')}}">班次编排</a>
-          {% endif %}
-          {% if session.role == 'ADMIN' %}
-            <a href="{{url_for('reports')}}">经营报表</a>
-            <a href="{{url_for('catalog',name='station')}}">资料管理</a>
-          {% endif %}
-        </nav>
-        {% if session.role %}
-          <div class="identity">{{session.name}} · {{session.role_name}}
-            <form action="{{url_for('logout')}}" method="post">
-              <button class="quiet">退出</button>
-            </form>
-          </div>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}桂行客运 · 车站售票管理系统{% endblock %}</title>
+  <link rel="icon" href="{{url_for('static',filename='mark.svg')}}">
+  <link rel="stylesheet" href="{{url_for('static',filename='bootstrap.min.css')}}">
+  <link rel="stylesheet" href="{{url_for('static',filename='station.css')}}">
+  <script defer src="{{url_for('static',filename='station.js')}}"></script>
+</head>
+<body class="{{'staff' if staff else 'traveller'}} page-{{page}}">
+  {{symbols()}}
+  <header>
+    <div class="wrap mast">
+      <a class="brand" href="{{url_for(home_endpoint if staff else 'login')}}">
+        <img src="{{url_for('static',filename='mark.svg')}}" width="56" height="53" alt="">
+        <span>桂行客运<small>GUIXING TRANSPORT</small></span>
+      </a>
+      <span class="platform">{{'站务工作台' if staff else '公路铁路售票平台'}}</span>
+      <div class="tools">
+        <span class="date">{{today.strftime('%Y年%m月%d日')}}　星期{{week[today.weekday()]}}</span>
+        {% if role %}
+          <a href="{{url_for(home_endpoint) if staff else orders_url}}">{{icon('user',17)}}{{session.name}} · {{session.role_name}}</a>
+          <form action="{{url_for('logout')}}" method="post"><button class="link">退出</button></form>
+        {% else %}
+          <a href="{{url_for('login',signin='passenger')}}">{{icon('user',17)}}乘客登录</a>
+          <a href="{{url_for('login',signin='staff')}}">{{icon('staff',18)}}工作人员入口</a>
         {% endif %}
       </div>
-    </header>
-    <main>
-      {% for msg in get_flashed_messages() %}
-        <p class="notice" role="status">{{msg}}</p>
-      {% endfor %}
-      {% block content %}
-      {% endblock %}
-    </main>
-  </body>
+    </div>
+    <nav class="navbar-main" aria-label="主导航"><div class="wrap">
+      {% if staff %}
+        {% set links={'CLERK':[('booking','窗口售票'),('history','订单管理'),('service','退票改签'),('checkin','进站检票'),('boarding','检票统计')],
+                      'DISPATCHER':[('dispatch','班次调度'),('schedule','班次编排')],
+                      'ADMIN':[('reports','经营报表'),('catalog','资料管理'),('logs','权限与日志')],
+                      'GATE':[('checkin','进站检票'),('boarding','检票统计')]} %}
+        {% for endpoint,label in links[role] %}
+          <a href="{{url_for(endpoint,name='station') if endpoint=='catalog' else url_for(endpoint)}}" {% if page==endpoint or (endpoint=='history' and page in ['order','pay','eticket']) %}aria-current="page"{% endif %}>{{label}}</a>
+        {% endfor %}
+        {% if role=='DISPATCHER' %}<a href="{{url_for('dispatch',_anchor='fares')}}">区间票价</a>{% endif %}
+      {% else %}
+        {% for text,href,active in [
+          ('首页',url_for('login'),page=='login'),
+          ('铁路购票',url_for(search_endpoint,mode='铁路'),page in ['booking','search'] and mode=='铁路'),
+          ('公路购票',url_for(search_endpoint,mode='公路'),page in ['booking','search'] and mode=='公路'),
+          ('车站时刻表',url_for('timetable'),page=='timetable'),
+          ('我的订单',orders_url,page in ['history','order','pay','eticket']),
+          ('出行指南',url_for('guide'),page=='guide')] %}
+          <a href="{{href}}" {% if active %}aria-current="page"{% endif %}>{{text}}</a>
+        {% endfor %}
+      {% endif %}
+    </div></nav>
+  </header>
+  <main class="{{'wrap' if page!='login' or message is defined}}">
+    {% if not signin %}
+      {% for msg in get_flashed_messages() %}<p class="notice" role="status">{{msg}}</p>{% endfor %}
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer><div class="wrap"><span>桂行客运　·　车站售票管理系统</span><span>课程演示系统，班次及票价为模拟数据，请勿使用真实身份信息</span></div></footer>
+</body>
 </html>

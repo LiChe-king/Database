@@ -2,9 +2,10 @@ import hashlib
 import io
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
+from werkzeug.exceptions import HTTPException
 
 import pyodbc
 import qrcode
@@ -68,9 +69,54 @@ def database_error(error):
     return render_template("error.html", message="数据库操作失败，请检查数据库连接及应用日志。"), 503
 
 
+@app.errorhandler(HTTPException)
+def http_error(error):
+    default = {400: "请核对填写的信息。", 403: "当前账号无权访问该页面。", 404: "没有找到此页面或车票。"}
+    message = error.description if not error.description.isascii() else default.get(error.code, "暂时无法完成操作，请重试。")
+    return render_template("error.html", message=message), error.code
+
+
+@app.context_processor
+def navigation():
+    role = session.get("role")
+    return dict(today=date.today(), week="一二三四五六日", home_endpoint=HOME.get(role, "login"),
+                search_endpoint="booking" if role in ("PASSENGER", "CLERK") else "search")
+
+
+def travel_mode(default="铁路"):
+    mode = request.args.get("mode", default)
+    if mode not in ("公路", "铁路"):
+        abort(400, "请选择公路或铁路。")
+    return mode
+
+
+def travel_day(default):
+    try:
+        day = date.fromisoformat(request.args["day"]) if request.args.get("day") else default
+    except ValueError:
+        abort(400, "乘车日期无效。")
+    if day < date.today():
+        abort(400, "请选择今天或以后的乘车日期。")
+    return day
+
+
+def login_target(role):
+    # 限定站内目标，登录后保留查票条件，不接受任意跳转网址。
+    if role == "PASSENGER":
+        if request.args.get("next") == "history":
+            return url_for("history", state=request.args.get("state"))
+        if request.args.get("next") == "booking":
+            return url_for("booking", mode=travel_mode(), day=request.args.get("day"),
+                           origin=request.args.get("origin", type=int), dest=request.args.get("dest", type=int),
+                           seat=request.args.get("seat", type=int), trip=request.args.get("trip", type=int))
+    return url_for(HOME[role])
+
+
 @app.route("/", methods=["GET", "POST"])
 def login():
-    if request.method == "POST":
+    if session.get("role") not in (None, "PASSENGER"):
+        return redirect(url_for(HOME[session["role"]]))
+    if request.method == "POST" and "role" not in session:
         if request.form.get("kind") == "passenger":
             people = db.rows("EXEC dbo.sp_IdentifyPassenger ?,?", request.form["card"],
                              request.form["phone"])
@@ -93,9 +139,13 @@ def login():
                 )
         if "role" not in session:
             flash("登录资料不匹配，请重新核对。")
-    if "role" in session:
-        return redirect(url_for(HOME[session["role"]]))
-    return render_template("login.html")
+        else:
+            return redirect(login_target(session["role"]))
+    g.db_role = "PASSENGER"
+    mode = travel_mode()
+    routes = {m: route_options(m) for m in ("铁路", "公路")}
+    return render_template("login.html", routes=routes, mode=mode,
+                           signin=request.form.get("kind") or request.args.get("signin"))
 
 
 @app.post("/logout")
@@ -110,13 +160,7 @@ def booking_options(category):
     return [row["item_name"] for row in rows]
 
 
-# 乘客、售票员：按站点与日期查询，使用库内实际发车日作为首次默认值。
-@app.get("/booking")
-@access("PASSENGER", "CLERK")
-def booking():
-    mode = request.args.get("mode", "公路")
-    if mode not in ("公路", "铁路"):
-        abort(400, "请选择公路或铁路。")
+def route_options(mode):
     # 用真实可售区间生成联动选项，改点、跨日和新增线路均无需写死站号。
     pairs = db.rows("""
         SELECT b.station_id AS origin, e.station_id AS dest,
@@ -138,24 +182,93 @@ def booking():
         if start in names and end in names:
             destinations.setdefault(start, []).append(end)
             first_days[start, end] = pair["first_day"]
-    origin = request.args.get("origin", next(iter(destinations), None), type=int)
+    featured = []
+    for start, ends in destinations.items():
+        if len(ends) > 1:
+            featured.append((start, ends[1]))
+        if len(featured) == 3:
+            break
+    origin = next(iter(destinations), None)
+    ends = destinations.get(origin, [])
+    dest = ends[min(1, len(ends)-1)] if ends else None
+    return dict(names=names, destinations=destinations, first_days=first_days, featured=featured,
+                origin=origin, dest=dest, day=first_days.get((origin, dest), date.today()))
+
+
+@app.get("/guide")
+def guide():
+    return render_template("guide.html")
+
+
+@app.get("/timetable")
+def timetable():
+    mode = travel_mode()
+    g.db_role = "PASSENGER"
+    routes = route_options(mode)
+    origin = request.args.get("origin", routes["origin"], type=int)
+    if origin not in routes["destinations"]:
+        origin = routes["origin"]
+    day = travel_day(min((d for (a, _), d in routes["first_days"].items() if a == origin),
+                         default=date.today()))
+    rows = db.rows("""
+        SELECT s.line_code,b.service_code,b.stop_at,e.stop_at AS arrive_at,e.station_id AS dest,
+               s.end_station, s.start_station
+        FROM dbo.vw_ServiceStops b JOIN dbo.vw_ServiceTimetable s ON s.service_id=b.service_id
+        JOIN dbo.vw_BookingStations st ON st.station_name=s.end_station AND st.transport_mode=s.transport_mode
+        JOIN dbo.vw_ServiceStops e ON e.service_id=b.service_id AND e.station_id=st.station_id
+        WHERE b.seq_no<e.seq_no AND b.station_id=? AND s.transport_mode=? AND CONVERT(date,b.stop_at)=?
+          AND b.status IN (N'待发车',N'已发车') AND b.stop_at>SYSDATETIME()
+        ORDER BY b.stop_at,s.line_code
+    """, origin, mode, day) if origin else []
+    return render_template("timetable.html", routes=routes, origin=origin, mode=mode, day=day, rows=rows)
+
+
+@app.get("/search")
+def search():
+    if session.get("role") in ("PASSENGER", "CLERK"):
+        return redirect(url_for("booking", **{k: request.args[k] for k in ("origin","dest","day","mode") if k in request.args}))
+    # 仅公开查票，使用既有查询视图与时刻表过程，不设置乘客身份。
+    g.db_role = "PASSENGER"
+    return show_trips(travel_mode())
+
+
+@app.get("/booking")
+@access("PASSENGER", "CLERK")
+def booking():
+    return show_trips(travel_mode("公路"))
+
+
+def show_trips(mode):
+    options = route_options(mode)
+    destinations, first_days = options["destinations"], options["first_days"]
+    origin = request.args.get("origin", options["origin"], type=int)
     ends = destinations.get(origin, [])
     dest = request.args.get("dest", ends[min(1, len(ends)-1)] if ends else None, type=int)
     if destinations and dest not in ends:
         flash("该区间暂无后续班次，请重新选择车站。")
-        return redirect(url_for("booking", mode=mode))
-    try:
-        day = date.fromisoformat(request.args["day"]) if request.args.get("day") else first_days.get((origin, dest), date.today())
-    except ValueError:
-        abort(400, "发车日期无效。")
+        return redirect(url_for(request.endpoint, mode=mode))
+    day = travel_day(first_days.get((origin, dest), date.today()))
+    start = min(date.max - timedelta(days=6), max(date.today(), day - timedelta(days=3)))
+    days = [start + timedelta(days=i) for i in range(7)]
     rows = db.rows("EXEC dbo.sp_QueryTimetable ?,?,?,?", origin, dest, day, mode) if ends else []
     trips = {}
     for row in rows:
         trips.setdefault(row["service_id"], []).append(row)
-    return render_template("booking.html", names=names, destinations=destinations,
+    seat_types = {r["seat_type_id"]: r["seat_type"] for r in rows}
+    selected_trip = request.args.get("trip", type=int)
+    selected_seat = request.args.get("seat", type=int)
+    if selected_trip is not None and not any(
+        r["seat_type_id"] == selected_seat and r["remaining"] > 0
+        for r in trips.get(selected_trip, [])
+    ):
+        flash("所选班次或席别已不可预订，请重新选择。")
+        selected_trip = selected_seat = None
+    return render_template("booking.html", names=options["names"], destinations=destinations,
+                           days=days, seat_types=seat_types, selected_trip=selected_trip,
+                           selected_seat=selected_seat,
                            origin=origin, dest=dest, mode=mode, trips=trips.values(),
                            day=day, today=date.today(), first_day=first_days.get((origin, dest)),
-                           preferences=booking_options("preference"),
+                           preferences=booking_options("preference") if session.get("role") else [],
                            types=db.rows("SELECT * FROM dbo.vw_BookingTypes ORDER BY ticket_type_id"))
 
 
@@ -363,7 +476,8 @@ def reports():
             "labels": [str(row["label"]) for row in rows],
             "values": [str(row["value"]) for row in rows],
         })
-    return render_template("reports.html", charts=charts)
+    cash = sum((Decimal(value) for value in charts[0]["values"]), Decimal("0.00"))
+    return render_template("reports.html", charts=charts, cash=f"{cash:,.2f}")
 
 
 operations.register(app, access)

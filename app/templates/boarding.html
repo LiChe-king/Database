@@ -1,14 +1,16 @@
 {% extends 'base.html' %}
 {% block content %}
   <h1>班次检票人数</h1>
+  <div class="stats"><div>班次总数<strong>{{rows|length}}</strong></div><div>累计检票人数<strong>{{rows|sum(attribute='checked_count')}}</strong></div></div>
   <section>
+    <div class="result-head"><h2>检票明细</h2><input type="search" data-filter="board" aria-label="搜索班次" placeholder="搜索日期或车次"></div>
     <div class="scroll">
-      <table>
+      <table id="board"><thead>
         <tr>
           <th>日期</th>
           <th>班次</th>
           <th>已检票人数</th>
-        </tr>
+        </tr></thead><tbody>
         {% for r in rows %}
           <tr>
             <td>{{r.depart_date}}</td>
@@ -16,7 +18,7 @@
             <td>{{r.checked_count}}</td>
           </tr>
         {% endfor %}
-      </table>
+      </tbody></table><p class="empty" data-empty="board">未找到班次</p>
     </div>
   </section>
 {% endblock %}

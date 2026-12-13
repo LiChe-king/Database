@@ -1,13 +1,15 @@
 {% extends 'base.html' %}
 {% block content %}
   <h1>班次调度</h1>
-  <p>
-    <a href="#fares">查看区间票价 ↓</a>
-  </p>
+  <div class="stats">
+    {% for label,n in [('全部班次',trips|length),('待发车',trips|selectattr('status','equalto','待发车')|list|length),('铁路班次',trips|selectattr('transport_mode','equalto','铁路')|list|length),('公路班次',trips|selectattr('transport_mode','equalto','公路')|list|length)] %}
+      <div>{{label}}<strong>{{n}}</strong></div>
+    {% endfor %}
+  </div>
   <section>
-    <h2>班次列表</h2>
+    <div class="result-head"><h2>班次列表</h2><input type="search" data-filter="runs" placeholder="搜索车次、线路、日期或状态" aria-label="搜索班次"></div>
     <div class="scroll">
-      <table>
+      <table id="runs">
         <thead>
           <tr>
             <th>班次</th>
@@ -23,12 +25,12 @@
               <td>{{t.service_code}}</td>
               <td>{{t.transport_mode}} · {{t.line_name}}</td>
               <td>{{t.depart_date}} {{t.depart_time}}</td>
-              <td>{{t.status}}</td>
+              <td>{{status(t.status)}}</td>
               <td>
                 {% if t.status=='待发车' %}
                   <details>
                     <summary>办理停班</summary>
-                    <form class="fields" method="post" action="{{url_for('stop',service_id=t.service_id)}}">
+                    <form class="fields" method="post" data-confirm="确认停开 {{t.service_code}} 并办理退款？" action="{{url_for('stop',service_id=t.service_id)}}">
                       <label>原因
                         <input name="reason" required maxlength="100">
                       </label>
@@ -41,12 +43,13 @@
           {% endfor %}
         </tbody>
       </table>
+      <p class="empty" data-empty="runs">未找到班次</p>
     </div>
   </section>
   <section id="fares">
-    <h2>区间票价调整</h2>
+    <div class="result-head"><h2>区间票价调整</h2><input type="search" data-filter="prices" placeholder="搜索线路、车站或席别" aria-label="搜索票价"></div>
     <div class="scroll">
-      <table>
+      <table id="prices">
         <thead>
           <tr>
             <th>线路 / 区间</th>
@@ -73,6 +76,7 @@
           {% endfor %}
         </tbody>
       </table>
+      <p class="empty" data-empty="prices">未找到区间票价</p>
     </div>
   </section>
 {% endblock %}

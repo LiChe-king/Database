@@ -26,6 +26,48 @@ class WebTests(unittest.TestCase):
         if not re.fullmatch(r"StationTest_[0-9a-f]{32}", name):
             self.skipTest("网页提交仅限 verify_clean.py 创建的独立测试库")
 
+    def test_guest_search_and_login_return(self):
+        client = app.test_client()
+        home = client.get("/").get_data(as_text=True)
+        for label in ("桂行客运", "南宁东站", "公路购票", "铁路购票", "工作人员入口"):
+            self.assertIn(label, home)
+        for path in ("/guide", "/timetable?mode=铁路", "/timetable?mode=公路", "/search?mode=公路"):
+            self.assertEqual(client.get(path).status_code, 200)
+        self.assertIn("柳州", client.get("/timetable?mode=铁路").get_data(as_text=True))
+        response = client.get("/search?mode=铁路")
+        self.assertIn("登录并继续预订", response.get_data(as_text=True))
+        self.assertNotIn('action="/book"', response.get_data(as_text=True))
+        self.assertEqual(client.post("/book").status_code, 302)
+        self.assertEqual(client.get("/orders").status_code, 302)
+        from html import unescape
+        link = next(unescape(url) for url in re.findall(r'href="([^"]+)"', response.get_data(as_text=True))
+                    if "seat=4" in url and "trip=" in url)
+        page = client.post(link, data=dict(kind="passenger", card="450102199001010001",
+                                         phone="13810000001"), follow_redirects=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("data-auto", page.get_data(as_text=True))
+        self.assertIn("下单占座 · 硬卧", page.get_data(as_text=True))
+        unavailable = client.get(page.request.full_path.replace("seat=4", "seat=999"))
+        self.assertIn("请重新选择", unavailable.get_data(as_text=True))
+        self.assertNotIn("data-auto", unavailable.get_data(as_text=True))
+        self.assertEqual(client.get("/booking?day=0001-01-01").status_code, 400)
+        self.assertEqual(client.get("/reports").status_code, 403)
+
+    def test_staff_pages(self):
+        for login, pages in {
+            "user01": ["/reports", "/admin/station", "/admin/log", "/admin/user"],
+            "user02": ["/booking", "/service", "/orders", "/checkin", "/boarding"],
+            "user27": ["/dispatch", "/schedule"],
+            "user47": ["/checkin", "/boarding"],
+        }.items():
+            client = app.test_client()
+            client.post("/", data=dict(login=login, password="123456"))
+            for endpoint in pages:
+                with self.subTest(login=login, path=endpoint):
+                    response = client.get(endpoint)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn("站务工作台", response.get_data(as_text=True))
+
     def test_rail_web_flow(self):
         passenger, clerk = app.test_client(), app.test_client()
         passenger.post("/", data=dict(kind="passenger", card="450102199001010001", phone="13810000001"))
